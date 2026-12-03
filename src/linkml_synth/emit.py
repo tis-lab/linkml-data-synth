@@ -1,0 +1,501 @@
+# ruff: noqa: S311
+"""
+Emit synthetic records from study profiles.
+
+A profile is the aggregate-only description of a real study's mapped output
+written by `linkml-synth profile`: which concepts each class carries, how many
+participants have them, how often each slot is filled and how its values are
+distributed. This reads one profile per study and draws records that match it,
+so a synthetic study has the concepts, gaps and granularity of its real
+counterpart without any participant data having left where it is held.
+
+Nothing here knows about particular classes or slots. Whatever the profile
+describes is emitted, and the configuration says how many studies and
+participants to draw and which classes, slots and concepts to leave out.
+
+What a profile cannot say, this cannot reproduce: slots are drawn independently
+of one another within a record, so relationships between them (a diagnosis and
+the measurements it explains) are not preserved.
+"""
+
+import argparse
+import json
+import random
+import sys
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from statistics import NormalDist
+
+import yaml
+
+SEP = "__"
+ALL_RECORDS = "_all"
+MISSING_GROUP = "_missing"
+VISIT_JOIN = f"associated_visit{SEP}"
+GROUPS_SUFFIX = f"{SEP}groups"
+
+NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://github.com/tis-lab/linkml-synth")
+NORMAL = NormalDist()
+
+# Emitted first, in this order, because later records refer to them.
+STRUCTURAL = ("Participant", "Person", "Visit")
+# Describes the study, not its participants: one record.
+SINGLETONS = ("ResearchStudy",)
+
+FILE_PREFIX = "SYNTH"
+FILE_POSTFIX = "-data"
+
+DEFAULTS = {
+    "seed": 20261203,
+    "participants": 300,
+    "profiles": "profiles",
+    # How strongly one participant's repeated values of the same thing agree.
+    "rho": 0.7,
+    # Participants given each concept too rare for the profile to describe.
+    # A real study has between one and nine; zero leaves them out.
+    "rare_floor": 1,
+    "entities": None,
+    "exclude_slots": [],
+    "exclude_concepts": [],
+}
+
+
+@dataclass
+class Participant:
+    """One synthetic participant and what later records need to refer to."""
+
+    index: int
+    id: str
+    person_id: str
+    visits: dict = field(default_factory=dict)
+    latent: dict = field(default_factory=dict)
+
+
+def new_id(*parts):
+    """Derive a stable identifier, so the same seed gives the same corpus."""
+    return str(uuid.uuid5(NAMESPACE, "/".join(str(p) for p in parts)))
+
+
+def coerce(value):
+    """Turn a profile key back into a number where it is one."""
+    for cast in (int, float):
+        try:
+            return cast(value)
+        except (TypeError, ValueError):
+            continue
+    return value
+
+
+def tail_widths(mean, sd, knots, non_negative):
+    """
+    Choose how fast each tail falls away so the distribution keeps its mean.
+
+    Between the released quantiles the shape is fixed. Outside them only the two
+    tails are free, and the mean is linear in their widths, so the upper width
+    is solved for with the lower held at the standard deviation — and the lower
+    lengthened instead when even a short upper tail leaves the mean too high. A
+    skewed measure therefore gets a long tail on the side its mean is pulled toward.
+
+    A measure that cannot go below zero has its lower tail kept short enough to
+    stay above it; otherwise the values cut off at zero would drag the mean up.
+    """
+    (q_low, low), (q_high, high) = knots[0], knots[-1]
+    inner = sum((q1 - q0) * (v0 + v1) / 2 for (q0, v0), (q1, v1) in zip(knots, knots[1:], strict=False))
+    fixed = inner + q_low * low + (1 - q_high) * high
+    # Mean excess of a standard normal beyond a quantile, times the mass beyond it.
+    pull_low = -NORMAL.pdf(NORMAL.inv_cdf(q_low)) - q_low * NORMAL.inv_cdf(q_low)
+    pull_high = NORMAL.pdf(NORMAL.inv_cdf(q_high)) - (1 - q_high) * NORMAL.inv_cdf(q_high)
+    narrow, wide = sd / 4, sd * 6
+    most_low = sd
+    if non_negative:
+        most_low = min(sd, low / (NORMAL.inv_cdf(q_low) - NORMAL.inv_cdf(1e-3)))
+    low_width = most_low
+    high_width = (mean - fixed - low_width * pull_low) / pull_high
+    if high_width < narrow:
+        # Even a short upper tail leaves the mean too high: lengthen the lower one instead.
+        high_width = narrow
+        low_width = min(most_low, max(narrow, (mean - fixed - high_width * pull_high) / pull_low))
+    return low_width, min(wide, high_width)
+
+
+def quantile_function(profile):
+    """
+    Build an inverse CDF from a numeric slot profile.
+
+    The profile gives a mean, a standard deviation and whichever quantiles were
+    safe to release. Values between known quantiles are interpolated; beyond
+    them each tail falls away at a normal rate, since the real minimum and
+    maximum are deliberately not in the profile.
+    """
+    mean, sd = profile["mean"], profile["sd"]
+    knots = sorted((int(name[1:]) / 100, value) for name, value in profile.get("quantiles", {}).items())
+    non_negative = mean >= 0 and (not knots or knots[0][1] >= 0)
+    widths = tail_widths(mean, sd, knots, non_negative) if knots and sd else (sd, sd)
+
+    def value_at(u):
+        u = min(max(u, 1e-4), 1 - 1e-4)
+        if not knots:
+            x = mean + sd * NORMAL.inv_cdf(u)
+        elif u <= knots[0][0] or u >= knots[-1][0]:
+            lower = u <= knots[0][0]
+            q, anchor = knots[0] if lower else knots[-1]
+            x = anchor + widths[0 if lower else 1] * (NORMAL.inv_cdf(u) - NORMAL.inv_cdf(q))
+        else:
+            (q0, v0), (q1, v1) = next(pair for pair in zip(knots, knots[1:], strict=False) if pair[1][0] >= u)
+            x = v0 + (v1 - v0) * (u - q0) / (q1 - q0)
+        if non_negative:
+            x = max(x, 0)
+        return round(x) if profile.get("integer") else float(f"{x:.4g}")
+
+    return value_at
+
+
+def pick(rng, profile, count=1, allowed=None):
+    """
+    Draw distinct values from a categorical slot profile.
+
+    Values too rare for the profile to give a share are named under `rare` and
+    split the `other` share between them, so they still turn up.
+    """
+    weights = dict(profile.get("values", {}))
+    rare = profile.get("rare", [])
+    if rare and profile.get("other", 0) > 0:
+        for value in rare:
+            weights[value] = weights.get(value, 0) + profile["other"] / len(rare)
+    if allowed is not None:
+        weights = {value: weight for value, weight in weights.items() if value in allowed}
+
+    chosen = []
+    while weights and len(chosen) < count:
+        value = rng.choices(list(weights), weights=list(weights.values()))[0]
+        chosen.append(value)
+        del weights[value]
+    return chosen
+
+
+def mean_count(profile):
+    """Mean of a count slot profile, of either kind."""
+    if profile.get("kind") == "numeric":
+        return profile["mean"]
+    values = profile.get("values", {})
+    total = sum(values.values())
+    return sum(coerce(value) * share for value, share in values.items()) / total if total else 1
+
+
+def whole(rng, expected):
+    """Turn an expected count into a whole one that averages out to it."""
+    return int(expected) + (rng.random() < expected - int(expected))
+
+
+def draw_count(rng, profile):
+    """Draw how many of something there are, from either kind of slot profile."""
+    if profile.get("kind") == "numeric":
+        return max(1, int(quantile_function(profile)(rng.random())))
+    values = pick(rng, profile)
+    return max(1, int(coerce(values[0]))) if values else 1
+
+
+def set_path(record, name, value):
+    """Set a flattened `parent__child` slot as a nested value."""
+    *parents, leaf = name.split(SEP)
+    for parent in parents:
+        record = record.setdefault(parent, {})
+    record[leaf] = value
+
+
+class StudyEmitter:
+    """Draws one synthetic study from one profile."""
+
+    def __init__(self, slug, profile, config):
+        """Set up a deterministic generator for the study."""
+        self.slug = slug
+        self.entities = profile["entities"]
+        self.config = config
+        self.rng = random.Random(f"{config['seed']}/{slug}")
+        self.excluded_slots = set(config["exclude_slots"])
+        self.excluded_concepts = set(config["exclude_concepts"])
+        self.records = {}
+        self.counter = 0
+        self.skipped = []
+
+    def wanted(self, entity):
+        """Whether the configuration asks for this class."""
+        allowed = self.config["entities"]
+        return entity in self.entities and (allowed is None or entity.split(".")[0] in allowed)
+
+    def numeric(self, participant, key, profile):
+        """
+        Draw a numeric value that agrees with the participant's other values of it.
+
+        Each participant has a fixed standing for each measure; a record's value
+        is that standing plus independent noise. The mix keeps the overall
+        distribution exactly as profiled while making repeated measures of one
+        person resemble each other, as they do in real data.
+        """
+        rho = self.config["rho"]
+        standing = participant.latent.setdefault(key, self.rng.gauss(0, 1))
+        z = rho * standing + (1 - rho**2) ** 0.5 * self.rng.gauss(0, 1)
+        return quantile_function(profile)(NORMAL.cdf(z))
+
+    def reference(self, entity, name, participant, visit_id, record_id):
+        """Resolve an identifier or reference slot, or None if it points nowhere we emit."""
+        leaf = name.split(SEP)[-1]
+        if leaf == "id":
+            return record_id if name == "id" else new_id(record_id, name)
+        if leaf == "identity":
+            return [f"{FILE_PREFIX}-{self.slug}-{participant.index + 1:06d}"]
+        return {
+            "associated_participant": participant.id,
+            "associated_person": participant.person_id,
+            "associated_visit": visit_id,
+        }.get(leaf)
+
+    def build(self, entity, slots, participant, visit_id=None, record_id=None, key=None):
+        """Draw one record of an entity from a group's slot profiles."""
+        self.counter += 1
+        record_id = record_id or new_id(self.slug, entity, self.counter)
+        record = {}
+        for name, profile in slots.items():
+            if name.startswith(VISIT_JOIN) or name.endswith(GROUPS_SUFFIX):
+                continue
+            if f"{entity}.{name}" in self.excluded_slots:
+                continue
+            kind = profile.get("kind")
+            if name == "associated_visit" and kind == "reference":
+                # Already decided by where the record was placed, so not drawn again.
+                # A real record can point at a visit that has no Visit record; those
+                # are kept as references that resolve to nothing.
+                joined = slots.get(f"{VISIT_JOIN}name", {}).get("fill", 0)
+                dangling = (profile.get("fill", 1) - joined) / (1 - joined) if joined < 1 else 0
+                if visit_id:
+                    record[name] = visit_id
+                elif self.rng.random() < dangling:
+                    record[name] = new_id(record_id, "visit")
+                continue
+            if self.rng.random() >= profile.get("fill", 1):
+                continue
+            if f"{entity}.{name}" in self.entities:
+                value = self.children(entity, name, slots, participant, visit_id, record_id)
+            elif kind == "reference":
+                value = self.reference(entity, name, participant, visit_id, record_id)
+            elif kind == "numeric":
+                value = self.numeric(participant, (entity, key, name), profile)
+            else:
+                values = [coerce(v) for v in pick(self.rng, profile)]
+                value = (values if profile.get("multivalued") else values[0]) if values else None
+            if value is not None and value != []:
+                set_path(record, name, value)
+        return record
+
+    def children(self, entity, name, slots, participant, visit_id, parent_id):
+        """Draw the nested objects a parent record holds in one slot."""
+        child_entity = f"{entity}.{name}"
+        child = self.entities[child_entity]
+        groups = child["groups"]
+        if not groups or not self.wanted(child_entity):
+            return None
+
+        combination = pick(self.rng, slots.get(name + GROUPS_SUFFIX, {}))
+        if combination:
+            keys = [key for key in str(combination[0]).split("|") if key in groups]
+        else:
+            count = draw_count(self.rng, slots[name])
+            weights = [group["n_records"] or 1 for group in groups.values()]
+            keys = self.rng.choices(list(groups), weights=weights, k=count)
+
+        items = []
+        for order, key in enumerate(keys, start=1):
+            if key in self.excluded_concepts:
+                continue
+            item = self.build(child_entity, groups[key]["slots"], participant, visit_id, key=key)
+            if child["group_by"] and key not in (ALL_RECORDS, MISSING_GROUP):
+                item[child["group_by"]] = coerce(key) if child["group_by"] != "name" else key
+            if "order" in item:
+                item["order"] = order
+            items.append(item)
+        return items
+
+    def choose_members(self, entity, group, participants):
+        """
+        Choose the participants who have a group's records.
+
+        Records sit at visits, so only someone who attended one of the group's
+        visits can have them. Choosing among those participants, rather than
+        among everyone, keeps a concept recorded only at a sparsely attended
+        visit at the share of the study the profile gives it.
+        """
+        fraction = group.get("participant_fraction")
+        fraction = 1 if fraction is None or entity in SINGLETONS else fraction
+        names = group["slots"].get(f"{VISIT_JOIN}name", {}).get("values", {})
+        eligible = [p for p in participants if any(name in p.visits for name in names)]
+        if not eligible:
+            return [p for p in participants if self.rng.random() < fraction]
+        chance = min(1, fraction * len(participants) / len(eligible))
+        return [p for p in eligible if self.rng.random() < chance]
+
+    def place(self, group, participant, attendance):
+        """
+        Decide which of a participant's visits their records of a group fall on.
+
+        The profile gives the mean number of records per participant and the
+        share at each visit. A participant gets records at each visit they
+        attended, at the rate that reproduces those shares across everyone who
+        attended it — so someone who missed an exam has fewer records, not the
+        same number crowded into the exams they did attend.
+        """
+        slot = group["slots"].get(f"{VISIT_JOIN}name", {})
+        names, fill = slot.get("values", {}), slot.get("fill", 0)
+        attended = {name: share for name, share in names.items() if name in participant.visits and share > 0}
+        if not attended:
+            return [None] * draw_count(self.rng, group["records_per_participant"])
+
+        mean = mean_count(group["records_per_participant"])
+        plan = []
+        for name, share in attended.items():
+            plan += [name] * whole(self.rng, mean * fill * share / attendance[name])
+        plan += [None] * whole(self.rng, mean * (1 - fill))
+        if not plan:
+            plan = self.rng.choices(list(attended), weights=list(attended.values()))
+        return plan
+
+    def emit_group(self, entity, group_by, key, group, members):
+        """Draw a group's records for the participants who have it."""
+        slots = group["slots"]
+        out = self.records.setdefault(entity, [])
+        names = slots.get(f"{VISIT_JOIN}name", {}).get("values", {})
+        attendance = {name: sum(name in p.visits for p in members) / len(members) for name in names if members}
+        for participant in members:
+            for name in self.place(group, participant, attendance):
+                visit_id = participant.visits[name] if name else None
+                record_id = None
+                if entity == "Participant":
+                    record_id = participant.id
+                elif entity == "Person":
+                    record_id = participant.person_id
+                record = self.build(entity, slots, participant, visit_id, record_id, key)
+                if group_by and key not in (ALL_RECORDS, MISSING_GROUP):
+                    record[group_by] = key
+                if entity == "Visit" and record.get("id"):
+                    participant.visits.setdefault(key, record["id"])
+                out.append(record)
+
+    def emit_entity(self, entity, participants):
+        """Draw every group of an entity, including the ones too rare to be profiled."""
+        profile = self.entities[entity]
+        if profile.get("suppressed"):
+            self.skipped.append(f"{entity}: too few participants in the real study to describe")
+            return
+        if entity in SINGLETONS:
+            participants = participants[:1]
+
+        for key, group in profile["groups"].items():
+            if key in self.excluded_concepts:
+                continue
+            members = self.choose_members(entity, group, participants)
+            self.emit_group(entity, profile["group_by"], key, group, members)
+
+        rare = profile.get("rare_groups")
+        floor = self.config["rare_floor"]
+        if rare and floor:
+            # Rare concepts share one pooled description. When even the pool was too
+            # small to release, borrow the shape of the class's most common concept:
+            # a rare concept drawn with borrowed detail is still better than a missing one.
+            described = rare["pooled"]
+            if not described and profile["groups"]:
+                described = max(profile["groups"].values(), key=lambda group: group["n_records"] or 0)
+                self.skipped.append(
+                    f"{entity}: {len(rare['keys'])} rare concepts drawn with the shape of the most common one"
+                )
+            if not described:
+                self.skipped.append(f"{entity}: {len(rare['keys'])} rare concepts with nothing to describe them")
+                return
+            for key in rare["keys"]:
+                if key not in self.excluded_concepts:
+                    members = self.rng.sample(participants, min(floor, len(participants)))
+                    self.emit_group(entity, profile["group_by"], key, described, members)
+
+    def run(self):
+        """Draw the whole study and return its records by entity."""
+        participants = [
+            Participant(i, new_id(self.slug, "Participant", i), new_id(self.slug, "Person", i))
+            for i in range(self.config["participants"])
+        ]
+        ordered = [e for e in STRUCTURAL if e in self.entities]
+        ordered += sorted(e for e in self.entities if e not in STRUCTURAL and "." not in e)
+        for entity in ordered:
+            if self.wanted(entity):
+                self.emit_entity(entity, participants)
+        return self.records
+
+
+def replace_text(value, replacements):
+    """
+    Rewrite strings throughout a record, so a synthetic study does not carry a real one's name.
+
+    Longer phrases are replaced first, so a full name is rewritten whole before
+    the abbreviation inside it is.
+    """
+    if isinstance(value, str):
+        for old in sorted(replacements, key=len, reverse=True):
+            value = value.replace(old, replacements[old])
+        return value
+    if isinstance(value, list):
+        return [replace_text(item, replacements) for item in value]
+    if isinstance(value, dict):
+        return {k: replace_text(v, replacements) for k, v in value.items()}
+    return value
+
+
+def load_config(path):
+    """Read the corpus configuration, filling in defaults."""
+    config = {**DEFAULTS, **(yaml.safe_load(Path(path).read_text()) or {})}
+    config["profiles"] = Path(path).parent / config["profiles"]
+    return config
+
+
+def emit_study(study, config):
+    """Draw one configured study; returns its records by entity and any notes on what was left out."""
+    profile = json.loads((config["profiles"] / study["profile"]).read_text())
+    settings = {**config, **{k: v for k, v in study.items() if k in DEFAULTS}}
+    emitter = StudyEmitter(study["slug"], profile, settings)
+    records = emitter.run()
+    replacements = study.get("replace", {})
+    return {entity: [replace_text(r, replacements) for r in rows] for entity, rows in records.items()}, emitter.skipped
+
+
+def write_study(out_dir, slug, records):
+    """Write one JSONL file per top-level entity, laid out like linkml-map output."""
+    mapped = out_dir / slug / "mapped-data"
+    mapped.mkdir(parents=True, exist_ok=True)
+    for entity, rows in records.items():
+        path = mapped / f"{FILE_PREFIX}-{entity}-{FILE_POSTFIX}.jsonl"
+        with open(path, "w") as fh:
+            for row in rows:
+                fh.write(json.dumps(row) + "\n")
+
+
+def main(argv=None):
+    """Emit every study in the configuration."""
+    parser = argparse.ArgumentParser(prog="linkml-synth emit", description="Emit synthetic records from profiles.")
+    parser.add_argument("--config", type=Path, required=True, help="corpus configuration (YAML)")
+    parser.add_argument("--out", type=Path, default=Path("output"), help="directory to write studies into")
+    parser.add_argument("--profiles", type=Path, help="directory of profiles (default: from the configuration)")
+    args = parser.parse_args(argv)
+
+    config = load_config(args.config)
+    if args.profiles:
+        config["profiles"] = args.profiles
+    for study in config["studies"]:
+        records, skipped = emit_study(study, config)
+        write_study(args.out, study["slug"], records)
+        print(study["slug"])
+        for entity, rows in sorted(records.items()):
+            print(f"  {entity:28} {len(rows):7} records")
+        for note in skipped:
+            print(f"  note — {note}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

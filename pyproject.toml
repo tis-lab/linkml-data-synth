@@ -1,0 +1,87 @@
+[project]
+name = "linkml-synth"
+description = "Aggregate-only profiles of LinkML-mapped data, and synthetic data drawn from them"
+authors = [{ name = "Corey Cox", email = "corey@tislab.org" }]
+requires-python = ">=3.11"
+readme = "README.md"
+license = "MIT"
+dynamic = ["version"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+dependencies = [
+    "pandas>=2.2,<3",
+    "pyyaml>=6,<7",
+]
+
+[project.urls]
+Repository = "https://github.com/tis-lab/linkml-synth"
+Issues = "https://github.com/tis-lab/linkml-synth/issues"
+
+[project.scripts]
+linkml-synth = "linkml_synth.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "ruff>=0.12.9",
+    "codespell>=2.4.1",
+    "pre-commit>=3.3.3",
+]
+
+[tool.uv]
+default-groups = ["dev"]
+
+[build-system]
+requires = ["hatchling", "uv-dynamic-versioning"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+source = "uv-dynamic-versioning"
+
+# The version is the git tag: a release tagged v1.2.3 publishes 1.2.3.
+[tool.uv-dynamic-versioning]
+vcs = "git"
+style = "pep440"
+fallback-version = "0.0.0"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/linkml_synth"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["linkml_synth"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = [
+    "B",  # bugbear
+    "D",  # pydocstyle
+    "E",  # pycodestyle errors
+    "F",  # Pyflakes
+    "I",  # isort
+    "S",  # flake8-bandit
+    "W",  # Warning
+]
+extend-ignore = [
+    "D104",  # `missing-docstring-in-public-package`
+    "D203",  # `blank-line-before-docstring`
+    "D211",  # `no-blank-line-before-class`
+    "D212",  # `multi-line-summary-first-line`
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["D", "S101", "S311"]
+
+[tool.codespell]
+skip = ".git,*.lock,.venv"

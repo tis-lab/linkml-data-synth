@@ -1,0 +1,42 @@
+# What `linkml-synth emit` draws. Each study is drawn from one profile written
+# by `linkml-synth profile`.
+
+seed: 20261203
+participants: 300
+
+# Directory of profiles, relative to this file.
+profiles: profiles
+
+# How strongly one participant's repeated values of the same measure agree
+# (0 = unrelated, 1 = identical standing every time).
+rho: 0.7
+
+# Participants given each concept too rare in the real study to be described.
+# The real figure is between one and nine. Set to 0 to leave those concepts out.
+rare_floor: 1
+
+# Classes to emit. Participant, Person and Visit are what the others refer to.
+# Remove this key to emit every class the profiles describe.
+entities:
+  - Participant
+  - Person
+  - Visit
+  - Demography
+  - Condition
+  - Procedure
+  - MeasurementObservation
+  - MeasurementObservationSet
+
+# Slots to leave out, as Class.slot (nested slots as Class.parent__child).
+exclude_slots: []
+
+# Concepts to leave out, by CURIE, wherever they are the subject of a record.
+exclude_concepts: []
+
+# `replace` rewrites text in emitted records, so a synthetic study does not
+# carry the name of the real one it was profiled from. A study may also
+# override participants, rho, rare_floor, entities or the exclusions.
+studies:
+  - slug: study_one
+    profile: real_study_profile.json
+    replace: {"Real Study Name (RSN)": Example Study One, RSN: EX1}
