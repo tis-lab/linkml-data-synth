@@ -37,7 +37,8 @@ MISSING_GROUP = "_missing"
 VISIT_JOIN = f"associated_visit{SEP}"
 GROUPS_SUFFIX = f"{SEP}groups"
 
-NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://github.com/tis-lab/linkml-data-synth")
+# Fixed so identifiers survive the project being renamed or moved.
+NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://w3id.org/linkml-data-synth")
 NORMAL = NormalDist()
 
 # Emitted first, in this order, because later records refer to them.
