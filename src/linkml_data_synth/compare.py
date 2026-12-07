@@ -21,7 +21,7 @@ from pathlib import Path
 
 import yaml
 
-from linkml_synth.emit import replace_text
+from linkml_data_synth.emit import replace_text
 
 MEAN_TOLERANCE_FACTOR = 2.5
 
@@ -91,7 +91,7 @@ def compare(reference, synthetic, tolerance=0.1, entities=None):
 
 def main(argv=None):
     """Compare two profile files and exit non-zero if they differ."""
-    parser = argparse.ArgumentParser(prog="linkml-synth compare", description="Compare two profiles.")
+    parser = argparse.ArgumentParser(prog="linkml-data-synth compare", description="Compare two profiles.")
     parser.add_argument("reference", type=Path, help="profile of the real study")
     parser.add_argument("synthetic", type=Path, help="profile of the synthetic study")
     parser.add_argument("--tolerance", type=float, default=0.1)

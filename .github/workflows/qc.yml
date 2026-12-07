@@ -80,4 +80,4 @@ jobs:
         run: uv build
 
       - name: Check the built wheel installs and runs
-        run: uv run --isolated --no-project --with dist/*.whl linkml-synth --version
+        run: uv run --isolated --no-project --with dist/*.whl linkml-data-synth --version

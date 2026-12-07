@@ -203,7 +203,7 @@ wheels = [
 ]
 
 [[package]]
-name = "linkml-synth"
+name = "linkml-data-synth"
 source = { editable = "." }
 dependencies = [
     { name = "pandas" },

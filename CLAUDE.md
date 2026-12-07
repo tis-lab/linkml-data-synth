@@ -2,14 +2,14 @@
 
 ## Project overview
 
-`linkml-synth` writes aggregate-only profiles of LinkML-mapped data and draws
+`linkml-data-synth` writes aggregate-only profiles of LinkML-mapped data and draws
 synthetic data from them. The profiler runs where participant-level data is
 held; the profile is what leaves.
 
-- `src/linkml_synth/profile.py` — mapped output → profile JSON, with disclosure control
-- `src/linkml_synth/emit.py` — profiles + configuration → synthetic records
-- `src/linkml_synth/compare.py` — profile vs profile
-- `src/linkml_synth/cli.py` — `linkml-synth profile | emit | compare`
+- `src/linkml_data_synth/profile.py` — mapped output → profile JSON, with disclosure control
+- `src/linkml_data_synth/emit.py` — profiles + configuration → synthetic records
+- `src/linkml_data_synth/compare.py` — profile vs profile
+- `src/linkml_data_synth/cli.py` — `linkml-data-synth profile | emit | compare`
 
 ## Commands
 
