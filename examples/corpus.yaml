@@ -33,9 +33,26 @@ exclude_slots: []
 # Concepts to leave out, by CURIE, wherever they are the subject of a record.
 exclude_concepts: []
 
+# LinkML schema, relative to this file. Needs the `schema` extra. With it, a
+# class listed under `entities` that the profile does not describe is drawn
+# from what the schema permits.
+# schema: model.yaml
+
+# Slots to add from the schema to classes the profile does describe, as Class.slot.
+add_slots: []
+
+# Share of participants given a record of each class drawn from the schema,
+# and how often an optional slot in those records is filled.
+schema_fraction: 0.25
+schema_fill: 0.5
+
+# What to draw for a slot the schema leaves open, as Class.slot: a list of
+# values to choose from, or {min: ..., max: ...} for a number.
+schema_values: {}
+
 # `replace` rewrites text in emitted records, so a synthetic study does not
 # carry the name of the real one it was profiled from. A study may also
-# override participants, rho, rare_floor, entities or the exclusions.
+# override any of the settings above.
 studies:
   - slug: study_one
     profile: real_study_profile.json
