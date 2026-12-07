@@ -145,8 +145,8 @@ def validate(schema, records_by_class, sample=200, seed=0):
     Validate records against their classes.
 
     Returns, per class, how many records were checked, how many failed and a
-    count of each kind of problem. Classes the schema does not define are
-    reported under None. A sample is checked per class, since one kind of
+    count of each kind of problem. Classes the schema does not define map to
+    None. A sample is checked per class, since one kind of
     record tends to fail the same way throughout.
     """
     try:
