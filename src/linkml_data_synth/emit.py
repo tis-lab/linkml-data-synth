@@ -29,6 +29,8 @@ from statistics import NormalDist
 
 import yaml
 
+from linkml_data_synth.schema import SchemaDrawer, load_view
+
 SEP = "__"
 ALL_RECORDS = "_all"
 MISSING_GROUP = "_missing"
@@ -58,6 +60,17 @@ DEFAULTS = {
     "entities": None,
     "exclude_slots": [],
     "exclude_concepts": [],
+    # LinkML schema, for classes and slots the profiles have nothing on.
+    "schema": None,
+    # Slots to add from the schema to classes the profile does describe, as Class.slot.
+    "add_slots": [],
+    # Share of participants given a record of a class drawn from the schema.
+    "schema_fraction": 0.25,
+    # How often an optional slot is filled in a record drawn from the schema.
+    "schema_fill": 0.5,
+    # What to draw for a slot the schema leaves open, as Class.slot: a list of
+    # values to choose from, or {min, max} for a number.
+    "schema_values": {},
 }
 
 
@@ -207,7 +220,7 @@ def set_path(record, name, value):
 class StudyEmitter:
     """Draws one synthetic study from one profile."""
 
-    def __init__(self, slug, profile, config):
+    def __init__(self, slug, profile, config, view=None):
         """Set up a deterministic generator for the study."""
         self.slug = slug
         self.entities = profile["entities"]
@@ -218,6 +231,17 @@ class StudyEmitter:
         self.records = {}
         self.counter = 0
         self.skipped = []
+        self.from_schema = []
+        self.drawer = SchemaDrawer(view, self.rng, config) if view else None
+        self.added = {}
+        for name in config["add_slots"] if view else []:
+            class_name, _, slot_name = name.partition(".")
+            slot = self.drawer.slot(class_name, slot_name) if self.drawer.has_class(class_name) else None
+            if slot is None:
+                self.skipped.append(f"{name}: not in the schema, so not added")
+            else:
+                self.added.setdefault(class_name, []).append(slot)
+                self.from_schema.append(name)
 
     def wanted(self, entity):
         """Whether the configuration asks for this class."""
@@ -376,6 +400,10 @@ class StudyEmitter:
                 record = self.build(entity, slots, participant, visit_id, record_id, key)
                 if group_by and key not in (ALL_RECORDS, MISSING_GROUP):
                     record[group_by] = key
+                for slot in self.added.get(entity, []):
+                    value = self.drawer.draw_slot(entity, slot, participant, visit_id, record.get("id"))
+                    if value is not None and slot.name not in record:
+                        record[slot.name] = value
                 if entity == "Visit" and record.get("id"):
                     participant.visits.setdefault(key, record["id"])
                 out.append(record)
@@ -415,6 +443,27 @@ class StudyEmitter:
                     members = self.rng.sample(participants, min(floor, len(participants)))
                     self.emit_group(entity, profile["group_by"], key, described, members)
 
+    def emit_from_schema(self, entity, participants):
+        """
+        Draw a class the profile has nothing on, from what the schema permits.
+
+        There is no real study behind these records. A share of participants
+        gets one record each, at one of their visits when the class refers to
+        one, with values that are valid for the class and nothing more.
+        """
+        if entity in SINGLETONS:
+            participants = participants[:1]
+        out = self.records.setdefault(entity, [])
+        fraction = 1 if entity in SINGLETONS else self.config["schema_fraction"]
+        for participant in participants:
+            if self.rng.random() >= fraction:
+                continue
+            self.counter += 1
+            visits = list(participant.visits.values())
+            visit_id = self.rng.choice(visits) if visits else None
+            out.append(self.drawer.record(entity, participant, visit_id, new_id(self.slug, entity, self.counter)))
+        self.from_schema.append(entity)
+
     def run(self):
         """Draw the whole study and return its records by entity."""
         participants = [
@@ -426,6 +475,19 @@ class StudyEmitter:
         for entity in ordered:
             if self.wanted(entity):
                 self.emit_entity(entity, participants)
+
+        # Classes asked for by name that no profile describes come from the schema.
+        for entity in self.config["entities"] or []:
+            described = entity in self.entities and not self.entities[entity].get("suppressed")
+            if described or not self.drawer:
+                continue
+            if self.drawer.has_class(entity):
+                self.emit_from_schema(entity, participants)
+            else:
+                self.skipped.append(f"{entity}: in neither the profile nor the schema")
+        if self.drawer:
+            for name in sorted(self.drawer.undrawn):
+                self.skipped.append(f"{name}: required, but the schema gives nothing to draw it from")
         return self.records
 
 
@@ -451,23 +513,37 @@ def load_config(path):
     """Read the corpus configuration, filling in defaults."""
     config = {**DEFAULTS, **(yaml.safe_load(Path(path).read_text()) or {})}
     config["profiles"] = Path(path).parent / config["profiles"]
+    if config["schema"]:
+        config["schema"] = Path(path).parent / config["schema"]
     return config
 
 
-def emit_study(study, config):
-    """Draw one configured study; returns its records by entity and any notes on what was left out."""
+def emit_study(study, config, view=None):
+    """
+    Draw one configured study.
+
+    Returns its records by entity, any notes on what was left out, and the
+    classes and slots that were drawn from the schema, not from the profile.
+    """
     profile = json.loads((config["profiles"] / study["profile"]).read_text())
     settings = {**config, **{k: v for k, v in study.items() if k in DEFAULTS}}
-    emitter = StudyEmitter(study["slug"], profile, settings)
+    emitter = StudyEmitter(study["slug"], profile, settings, view)
     records = emitter.run()
     replacements = study.get("replace", {})
-    return {entity: [replace_text(r, replacements) for r in rows] for entity, rows in records.items()}, emitter.skipped
+    records = {entity: [replace_text(r, replacements) for r in rows] for entity, rows in records.items()}
+    return records, emitter.skipped, emitter.from_schema
 
 
-def write_study(out_dir, slug, records):
-    """Write one JSONL file per top-level entity, laid out like linkml-map output."""
+def write_study(out_dir, slug, records, from_schema=()):
+    """
+    Write one JSONL file per top-level entity, laid out like linkml-map output.
+
+    Beside them, `provenance.json` names what was drawn from the schema, so
+    nobody mistakes those classes and slots for a description of the real study.
+    """
     mapped = out_dir / slug / "mapped-data"
     mapped.mkdir(parents=True, exist_ok=True)
+    (out_dir / slug / "provenance.json").write_text(json.dumps({"from_schema": sorted(from_schema)}, indent=2) + "\n")
     for entity, rows in records.items():
         path = mapped / f"{FILE_PREFIX}-{entity}-{FILE_POSTFIX}.jsonl"
         with open(path, "w") as fh:
@@ -481,17 +557,25 @@ def main(argv=None):
     parser.add_argument("--config", type=Path, required=True, help="corpus configuration (YAML)")
     parser.add_argument("--out", type=Path, default=Path("output"), help="directory to write studies into")
     parser.add_argument("--profiles", type=Path, help="directory of profiles (default: from the configuration)")
+    parser.add_argument("--schema", type=Path, help="LinkML schema (default: from the configuration)")
     args = parser.parse_args(argv)
 
     config = load_config(args.config)
     if args.profiles:
         config["profiles"] = args.profiles
+    if args.schema:
+        config["schema"] = args.schema
+    view = load_view(config["schema"]) if config["schema"] else None
     for study in config["studies"]:
-        records, skipped = emit_study(study, config)
-        write_study(args.out, study["slug"], records)
+        records, skipped, from_schema = emit_study(study, config, view)
+        write_study(args.out, study["slug"], records, from_schema)
         print(study["slug"])
         for entity, rows in sorted(records.items()):
-            print(f"  {entity:28} {len(rows):7} records")
+            mark = "  (from the schema)" if entity in from_schema else ""
+            print(f"  {entity:28} {len(rows):7} records{mark}")
+        for name in from_schema:
+            if "." in name:
+                print(f"  note — {name}: added from the schema")
         for note in skipped:
             print(f"  note — {note}")
     return 0

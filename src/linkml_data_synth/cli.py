@@ -1,13 +1,14 @@
-"""Command line entry point: `linkml-data-synth profile | emit | compare`."""
+"""Command line entry point: `linkml-data-synth profile | emit | compare | validate`."""
 
 import sys
 
-from linkml_data_synth import __version__, compare, emit, profile
+from linkml_data_synth import __version__, compare, emit, profile, schema
 
 COMMANDS = {
     "profile": (profile.main, "write an aggregate-only profile of mapped output"),
     "emit": (emit.main, "draw synthetic studies from profiles"),
     "compare": (compare.main, "check a synthetic study's profile against its source"),
+    "validate": (schema.main, "check records against a LinkML schema"),
 }
 
 

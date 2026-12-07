@@ -258,3 +258,10 @@ def test_category_keys_do_not_depend_on_how_a_number_was_read():
     pids = pd.Series([f"p{i}" for i in range(30)])
     profile = profile_slot("code", pd.Series([2] * 10 + [2.0] * 10 + ["2.0"] * 10, dtype=object), pids, MIN_CELL)
     assert profile["values"] == {"2": 1.0}
+
+
+def test_reference_slot_is_recognised_by_name_when_ids_are_not_uuids():
+    """A participant reference is an identifier however the study wrote its ids."""
+    pids = pd.Series([f"p{i}" for i in range(40)])
+    profile = profile_slot("associated_participant", pids, pids, MIN_CELL)
+    assert profile == {"fill": 1.0, "kind": "reference"}

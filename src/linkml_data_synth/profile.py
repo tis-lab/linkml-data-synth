@@ -71,6 +71,7 @@ MAX_OTHER_FOR_CATEGORIES = 0.2
 NUMERIC_SHARE = 0.95
 REFERENCE_SHARE = 0.9
 REFERENCE_NAMES = {"id", "identity"}
+REFERENCE_PREFIX = "associated_"
 
 ALL_RECORDS = "_all"
 MISSING_GROUP = "_missing"
@@ -420,7 +421,10 @@ def profile_slot(name: str, values: pd.Series, pids: pd.Series, min_cell: int) -
         profile["multivalued"] = True
 
     as_text = table["value"].astype(str)
-    if name.split(SEP)[-1] in REFERENCE_NAMES or as_text.str.match(_UUID_RE).mean() >= REFERENCE_SHARE:
+    leaf = name.split(SEP)[-1]
+    # A slot that points at another record holds identifiers whatever they look like.
+    named_reference = leaf in REFERENCE_NAMES or leaf.startswith(REFERENCE_PREFIX)
+    if named_reference or as_text.str.match(_UUID_RE).mean() >= REFERENCE_SHARE:
         profile["kind"] = "reference"
         return profile
 

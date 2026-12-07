@@ -18,6 +18,9 @@ dependencies = [
     "pyyaml>=6,<7",
 ]
 
+[project.optional-dependencies]
+schema = ["linkml>=1.9,<2"]
+
 [project.urls]
 Repository = "https://github.com/tis-lab/linkml-data-synth"
 Issues = "https://github.com/tis-lab/linkml-data-synth/issues"
@@ -32,6 +35,7 @@ dev = [
     "ruff>=0.12.9",
     "codespell>=2.4.1",
     "pre-commit>=3.3.3",
+    "linkml>=1.9,<2",
 ]
 
 [tool.uv]

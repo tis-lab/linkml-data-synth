@@ -1,0 +1,214 @@
+# ruff: noqa: S311
+"""
+Use a LinkML schema alongside the profiles.
+
+A profile can only describe what the real data holds. The schema says what the
+data is allowed to hold, which serves two purposes here: checking that emitted
+records are valid instances of their class, and drawing a class or slot the
+profile has nothing on, so a part of the model no study has populated yet is
+still represented.
+
+Values drawn from the schema carry no information about any real study. They
+are valid, not realistic, and `emit` reports each class and slot drawn this way.
+
+Needs the `schema` extra: `pip install "linkml-data-synth[schema]"`.
+"""
+
+import argparse
+import random
+import re
+import sys
+from collections import Counter
+from pathlib import Path
+
+from linkml_data_synth.profile import find_entity_files, load_records
+
+MISSING_EXTRA = 'reading a schema needs the schema extra: pip install "linkml-data-synth[schema]"'
+
+# Classes other records point at, and what holds each one's identifier.
+REFERENCES = {"Participant": "id", "Person": "person_id"}
+
+_INDEX_RE = re.compile(r"/\d+")
+_CHOICES_RE = re.compile(r" is not one of \[.*?\](?= in /|$)", re.DOTALL)
+_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def load_view(path):
+    """Open a LinkML schema."""
+    try:
+        from linkml_runtime import SchemaView
+    except ImportError as error:
+        raise SystemExit(MISSING_EXTRA) from error
+    return SchemaView(str(path))
+
+
+def base_type(view, name):
+    """Find the Python base of a schema type (`int`, `float`, `Bool`, `str`, ...), following `typeof`."""
+    while name in view.all_types():
+        definition = view.get_type(name)
+        if definition.base:
+            return definition.base
+        name = definition.typeof
+    return None
+
+
+class SchemaDrawer:
+    """Draws slot values and whole records from what a schema permits."""
+
+    def __init__(self, view, rng, config):
+        """Take the schema, the study's generator and the settings for schema-drawn values."""
+        self.view = view
+        self.rng = rng
+        self.fill = config["schema_fill"]
+        self.values = config["schema_values"]
+        self.excluded = set(config["exclude_slots"])
+        self.undrawn = set()
+
+    def has_class(self, name):
+        """Whether the schema defines a class."""
+        return name in self.view.all_classes()
+
+    def slot(self, class_name, slot_name):
+        """Look up a class's slot as the schema resolves it, or None."""
+        return next((s for s in self.view.class_induced_slots(class_name) if s.name == slot_name), None)
+
+    def scalar(self, class_name, slot):
+        """Draw one value for a slot that holds neither an identifier nor another record."""
+        given = self.values.get(f"{class_name}.{slot.name}")
+        if isinstance(given, list):
+            return self.rng.choice(given)
+        if slot.range in self.view.all_enums():
+            permitted = list(self.view.get_enum(slot.range).permissible_values)
+            return self.rng.choice(permitted) if permitted else None
+
+        base = base_type(self.view, slot.range)
+        low, high = slot.minimum_value, slot.maximum_value
+        if isinstance(given, dict):
+            low, high = given.get("min", low), given.get("max", high)
+        if base in ("int", "float", "Decimal"):
+            # A number with no stated bounds could be anything; better left out than invented.
+            if low is None or high is None:
+                return None
+            return self.rng.randint(int(low), int(high)) if base == "int" else round(self.rng.uniform(low, high), 2)
+        if base == "Bool":
+            return self.rng.random() < 0.5
+        return None
+
+    def value(self, class_name, slot, participant, visit_id, record_id, depth):
+        """Draw a slot's value, or None when the schema gives nothing to draw it from."""
+        if slot.identifier:
+            return record_id
+        if slot.range in self.view.all_classes():
+            if self.view.get_identifier_slot(slot.range) and not (slot.inlined or slot.inlined_as_list):
+                if slot.range == "Visit":
+                    return visit_id
+                return getattr(participant, REFERENCES[slot.range]) if slot.range in REFERENCES else None
+            # Only what a valid record needs is nested; optional detail would be noise.
+            if not slot.required or depth >= 2:
+                return None
+            return self.record(slot.range, participant, visit_id, f"{record_id}/{slot.name}", depth + 1) or None
+        return self.scalar(class_name, slot)
+
+    def draw_slot(self, class_name, slot, participant, visit_id, record_id, depth=0):
+        """Draw a slot as it would appear in a record: a list when multivalued, None when left out."""
+        if f"{class_name}.{slot.name}" in self.excluded:
+            return None
+        value = self.value(class_name, slot, participant, visit_id, record_id, depth)
+        if value is None:
+            if slot.required:
+                self.undrawn.add(f"{class_name}.{slot.name}")
+            return None
+        return [value] if slot.multivalued else value
+
+    def record(self, class_name, participant, visit_id, record_id, depth=0):
+        """Draw one record of a class: every required slot, and optional ones at the configured rate."""
+        record = {}
+        for slot in self.view.class_induced_slots(class_name):
+            optional = not (slot.required or slot.identifier)
+            configured = f"{class_name}.{slot.name}" in self.values
+            if optional and not configured and self.rng.random() >= self.fill:
+                continue
+            value = self.draw_slot(class_name, slot, participant, visit_id, record_id, depth)
+            if value is not None:
+                record[slot.name] = value
+        return record
+
+
+def summarize(message):
+    """Reduce a validation message to its kind, so thousands of records give a short list."""
+    message = _CHOICES_RE.sub(" is not a permitted value", message)
+    return _UUID_RE.sub("<id>", _INDEX_RE.sub("/*", message))
+
+
+def validate(schema, records_by_class, sample=200, seed=0):
+    """
+    Validate records against their classes.
+
+    Returns, per class, how many records were checked, how many failed and a
+    count of each kind of problem. Classes the schema does not define are
+    reported under None. A sample is checked per class, since one kind of
+    record tends to fail the same way throughout.
+    """
+    try:
+        from linkml.validator import Validator
+        from linkml.validator.plugins import JsonschemaValidationPlugin
+    except ImportError as error:
+        raise SystemExit(MISSING_EXTRA) from error
+
+    view = load_view(schema)
+    validator = Validator(str(schema), validation_plugins=[JsonschemaValidationPlugin(closed=True)])
+    rng = random.Random(seed)
+    report = {}
+    for class_name, records in sorted(records_by_class.items()):
+        if class_name not in view.all_classes():
+            report[class_name] = None
+            continue
+        if sample and len(records) > sample:
+            records = rng.sample(records, sample)
+        problems, failed = Counter(), 0
+        for record in records:
+            messages = {summarize(result.message) for result in validator.iter_results(record, class_name)}
+            failed += bool(messages)
+            problems.update(messages)
+        report[class_name] = {"checked": len(records), "failed": failed, "problems": dict(problems.most_common())}
+    return report
+
+
+def main(argv=None):
+    """Validate a directory of emitted or mapped records against a schema."""
+    parser = argparse.ArgumentParser(
+        prog="linkml-data-synth validate", description="Check records against a LinkML schema."
+    )
+    parser.add_argument("--schema", type=Path, required=True, help="LinkML schema (YAML)")
+    parser.add_argument("--mapped-dir", type=Path, action="append", required=True, help="directory of records")
+    parser.add_argument("--prefix", default="", help="filename prefix before the class name")
+    parser.add_argument("--postfix", default="", help="filename postfix after the class name")
+    parser.add_argument("--sample", type=int, default=200, help="records to check per class; 0 for all")
+    parser.add_argument("--show", type=int, default=5, help="kinds of problem to print per class")
+    args = parser.parse_args(argv)
+
+    fmt, files = find_entity_files(args.mapped_dir, None, args.prefix, args.postfix)
+    if fmt == "tsv":
+        parser.error("TSV output is flattened and cannot be validated; use YAML, JSON or JSONL")
+    if not files:
+        print("no records found", file=sys.stderr)
+        return 1
+    records = {name: [r for path in paths for r in load_records(path)] for name, paths in files.items()}
+
+    failed = 0
+    for class_name, result in validate(args.schema, records, args.sample).items():
+        if result is None:
+            print(f"{class_name}: not a class in the schema")
+            failed += 1
+            continue
+        failed += result["failed"]
+        print(f"{class_name}: {result['failed']} of {result['checked']} records invalid")
+        for problem, count in list(result["problems"].items())[: args.show]:
+            print(f"  {count:6}  {problem}")
+        if len(result["problems"]) > args.show:
+            print(f"  ... and {len(result['problems']) - args.show} more kinds")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

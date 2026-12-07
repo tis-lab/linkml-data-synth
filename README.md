@@ -51,6 +51,34 @@ class. See [`examples/corpus.yaml`](examples/corpus.yaml) for the configuration:
 how many studies and participants, and which classes, slots and concepts to
 leave out.
 
+## Using the schema
+
+A profile can only describe what the real data holds. With the `schema` extra
+(`pip install "linkml-data-synth[schema]"`) the LinkML schema fills in the rest:
+
+```bash
+# Check emitted records, or real mapped output, against the model
+linkml-data-synth validate --schema model.yaml --mapped-dir output/study_one/mapped-data \
+    --prefix SYNTH --postfix=-data
+
+# Draw classes and slots no profile describes
+linkml-data-synth emit --config corpus.yaml --schema model.yaml --out output/
+```
+
+`validate` reports each kind of problem once with a count. Run it on the real
+mapped output too: a problem that appears in both was inherited from the real
+data, and only one that appears in the synthetic output alone is the
+generator's.
+
+With a schema, `emit` draws any class named under `entities` that the profile
+does not describe, and any slot listed under `add_slots`. Enumerations are
+drawn from their permissible values, numbers from the bounds the schema or
+`schema_values` gives, and references point at the participant's own records.
+A slot with nothing to draw from is left out, and named in the output if it is
+required. These values are valid for the model and say nothing about any real
+study, so `emit` marks them in its output and lists them in each study's
+`provenance.json`.
+
 ## Disclosure control
 
 Everything `profile` writes is aggregate, and these rules apply to all of it:
