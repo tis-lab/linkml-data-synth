@@ -11,10 +11,10 @@ import random
 
 import yaml
 
-from linkml_synth import cli
-from linkml_synth.compare import compare
-from linkml_synth.emit import FILE_POSTFIX, FILE_PREFIX, replace_text
-from linkml_synth.profile import build_profile
+from linkml_data_synth import cli
+from linkml_data_synth.compare import compare
+from linkml_data_synth.emit import FILE_POSTFIX, FILE_PREFIX, replace_text
+from linkml_data_synth.profile import build_profile
 
 PEOPLE = 300
 

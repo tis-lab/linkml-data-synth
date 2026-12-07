@@ -1,5 +1,5 @@
 [project]
-name = "linkml-synth"
+name = "linkml-data-synth"
 description = "Aggregate-only profiles of LinkML-mapped data, and synthetic data drawn from them"
 authors = [{ name = "Corey Cox", email = "corey@tislab.org" }]
 requires-python = ">=3.11"
@@ -19,11 +19,11 @@ dependencies = [
 ]
 
 [project.urls]
-Repository = "https://github.com/tis-lab/linkml-synth"
-Issues = "https://github.com/tis-lab/linkml-synth/issues"
+Repository = "https://github.com/tis-lab/linkml-data-synth"
+Issues = "https://github.com/tis-lab/linkml-data-synth/issues"
 
 [project.scripts]
-linkml-synth = "linkml_synth.cli:main"
+linkml-data-synth = "linkml_data_synth.cli:main"
 
 [dependency-groups]
 dev = [
@@ -51,13 +51,13 @@ style = "pep440"
 fallback-version = "0.0.0"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/linkml_synth"]
+packages = ["src/linkml_data_synth"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
 [tool.coverage.run]
-source = ["linkml_synth"]
+source = ["linkml_data_synth"]
 
 [tool.ruff]
 target-version = "py311"

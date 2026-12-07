@@ -35,5 +35,5 @@ asked.
 ## One-time setup
 
 PyPI must trust this repository's workflow before the first publish. On PyPI,
-add a trusted publisher with owner `tis-lab`, repository `linkml-synth`,
+add a trusted publisher with owner `tis-lab`, repository `linkml-data-synth`,
 workflow `pypi-publish.yml` and environment `release`.

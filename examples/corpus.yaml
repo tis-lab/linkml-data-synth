@@ -1,5 +1,5 @@
-# What `linkml-synth emit` draws. Each study is drawn from one profile written
-# by `linkml-synth profile`.
+# What `linkml-data-synth emit` draws. Each study is drawn from one profile written
+# by `linkml-data-synth profile`.
 
 seed: 20261203
 participants: 300

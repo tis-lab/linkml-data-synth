@@ -8,8 +8,8 @@ set whose two readings must stay together.
 
 import copy
 
-from linkml_synth.compare import compare
-from linkml_synth.emit import DEFAULTS, StudyEmitter, mean_count, quantile_function, replace_text
+from linkml_data_synth.compare import compare
+from linkml_data_synth.emit import DEFAULTS, StudyEmitter, mean_count, quantile_function, replace_text
 
 REFERENCE = {"fill": 1.0, "kind": "reference"}
 ONE_EACH = {"fill": 1.0, "kind": "categorical", "values": {"1": 1.0}, "other": 0.0}

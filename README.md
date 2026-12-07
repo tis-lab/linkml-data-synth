@@ -1,9 +1,9 @@
-# linkml-synth
+# linkml-data-synth
 
 Aggregate-only profiles of LinkML-mapped data, and synthetic data drawn from them.
 
 Participant-level data often cannot leave the environment it is held in, but the
-people building on it still need data of the same shape. `linkml-synth` splits
+people building on it still need data of the same shape. `linkml-data-synth` splits
 that into two steps:
 
 1. **Profile** the real mapped output where it lives. The profile is a single
@@ -26,22 +26,22 @@ mapped output ──profile──▶ profile.json ──emit──▶ synthetic 
 ## Install
 
 ```bash
-pip install linkml-synth
+pip install linkml-data-synth
 ```
 
 ## Use
 
 ```bash
 # Where the real data is held
-linkml-synth profile --mapped-dir path/to/mapped-data --study MyStudy --output mystudy_profile.json
+linkml-data-synth profile --mapped-dir path/to/mapped-data --study MyStudy --output mystudy_profile.json
 
 # Anywhere
-linkml-synth emit --config corpus.yaml --out output/
+linkml-data-synth emit --config corpus.yaml --out output/
 
 # Check the result
-linkml-synth profile --mapped-dir output/study_one/mapped-data --study study_one \
+linkml-data-synth profile --mapped-dir output/study_one/mapped-data --study study_one \
     --prefix SYNTH --postfix=-data --output study_one_profile.json
-linkml-synth compare mystudy_profile.json study_one_profile.json --config corpus.yaml --study study_one
+linkml-data-synth compare mystudy_profile.json study_one_profile.json --config corpus.yaml --study study_one
 ```
 
 `profile` reads TSV, JSONL, YAML or JSON files named for the class they hold

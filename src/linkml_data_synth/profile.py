@@ -601,7 +601,7 @@ def build_profile(
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point."""
     parser = argparse.ArgumentParser(
-        prog="linkml-synth profile",
+        prog="linkml-data-synth profile",
         description="Write an aggregate-only, disclosure-controlled profile of mapped output.",
     )
     parser.add_argument(
