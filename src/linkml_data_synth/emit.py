@@ -3,7 +3,7 @@
 Emit synthetic records from study profiles.
 
 A profile is the aggregate-only description of a real study's mapped output
-written by `linkml-synth profile`: which concepts each class carries, how many
+written by `linkml-data-synth profile`: which concepts each class carries, how many
 participants have them, how often each slot is filled and how its values are
 distributed. This reads one profile per study and draws records that match it,
 so a synthetic study has the concepts, gaps and granularity of its real
@@ -35,7 +35,7 @@ MISSING_GROUP = "_missing"
 VISIT_JOIN = f"associated_visit{SEP}"
 GROUPS_SUFFIX = f"{SEP}groups"
 
-NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://github.com/tis-lab/linkml-synth")
+NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://github.com/tis-lab/linkml-data-synth")
 NORMAL = NormalDist()
 
 # Emitted first, in this order, because later records refer to them.
@@ -477,7 +477,7 @@ def write_study(out_dir, slug, records):
 
 def main(argv=None):
     """Emit every study in the configuration."""
-    parser = argparse.ArgumentParser(prog="linkml-synth emit", description="Emit synthetic records from profiles.")
+    parser = argparse.ArgumentParser(prog="linkml-data-synth emit", description="Emit synthetic records from profiles.")
     parser.add_argument("--config", type=Path, required=True, help="corpus configuration (YAML)")
     parser.add_argument("--out", type=Path, default=Path("output"), help="directory to write studies into")
     parser.add_argument("--profiles", type=Path, help="directory of profiles (default: from the configuration)")

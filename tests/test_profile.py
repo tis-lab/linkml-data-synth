@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 import yaml
 
-from linkml_synth.profile import (
+from linkml_data_synth.profile import (
     ALL_RECORDS,
     PID,
     build_profile,

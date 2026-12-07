@@ -1,8 +1,8 @@
-"""Command line entry point: `linkml-synth profile | emit | compare`."""
+"""Command line entry point: `linkml-data-synth profile | emit | compare`."""
 
 import sys
 
-from linkml_synth import __version__, compare, emit, profile
+from linkml_data_synth import __version__, compare, emit, profile
 
 COMMANDS = {
     "profile": (profile.main, "write an aggregate-only profile of mapped output"),
@@ -13,9 +13,9 @@ COMMANDS = {
 
 def usage():
     """Describe the commands."""
-    lines = ["usage: linkml-synth <command> [options]", "", "commands:"]
+    lines = ["usage: linkml-data-synth <command> [options]", "", "commands:"]
     lines += [f"  {name:<9} {summary}" for name, (_, summary) in COMMANDS.items()]
-    lines += ["", "Run `linkml-synth <command> --help` for a command's options."]
+    lines += ["", "Run `linkml-data-synth <command> --help` for a command's options."]
     return "\n".join(lines)
 
 
@@ -23,7 +23,7 @@ def main(argv=None):
     """Dispatch to a command."""
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == "--version":
-        print(f"linkml-synth {__version__}")
+        print(f"linkml-data-synth {__version__}")
         return 0
     if not argv or argv[0] in ("-h", "--help"):
         print(usage())
