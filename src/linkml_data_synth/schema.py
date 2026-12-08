@@ -21,7 +21,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from linkml_data_synth.profile import find_entity_files, load_records
+from linkml_data_synth.profile import GROUP_SLOTS, find_entity_files, load_records
 
 MISSING_EXTRA = 'reading a schema needs the schema extra: pip install "linkml-data-synth[schema]"'
 
@@ -71,6 +71,26 @@ class SchemaDrawer:
     def slot(self, class_name, slot_name):
         """Look up a class's slot as the schema resolves it, or None."""
         return next((s for s in self.view.class_induced_slots(class_name) if s.name == slot_name), None)
+
+    def concept_slot(self, class_name):
+        """Name the slot that says what a record of a class is about, or None."""
+        names = {slot.name for slot in self.view.class_induced_slots(class_name)}
+        return next((name for name in GROUP_SLOTS if name in names), None)
+
+    def unnamed(self, class_name, slot_name, profile):
+        """
+        List the values a slot may take that its profile does not name.
+
+        These are what the profile's `other` share could be made of. They come
+        from the schema's enumeration, so naming them says nothing about the data.
+        """
+        if not self.has_class(class_name):
+            return ()
+        slot = self.slot(class_name, slot_name)
+        if slot is None or slot.range not in self.view.all_enums():
+            return ()
+        named = profile.get("values", {})
+        return [value for value in self.view.get_enum(slot.range).permissible_values if value not in named]
 
     def scalar(self, class_name, slot):
         """Draw one value for a slot that holds neither an identifier nor another record."""

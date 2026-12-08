@@ -55,8 +55,13 @@ DEFAULTS = {
     "profiles": "profiles",
     # How strongly one participant's repeated values of the same thing agree.
     "rho": 0.7,
-    # Participants given each concept too rare for the profile to describe.
-    # A real study has between one and nine; zero leaves them out.
+    # Concepts each class can carry, as {Class: [concept, ...]}, from a public
+    # source such as the study's mapping specifications. A profile says nothing
+    # about a concept too few participants have, so every concept listed here
+    # that the profile does not describe is emitted anyway, for `rare_floor`
+    # participants. Its presence then says only that the study maps it.
+    "universe": None,
+    # Participants given each such concept; zero leaves them out.
     "rare_floor": 1,
     "entities": None,
     "exclude_slots": [],
@@ -165,18 +170,18 @@ def quantile_function(profile):
     return value_at
 
 
-def pick(rng, profile, count=1, allowed=None):
+def pick(rng, profile, count=1, allowed=None, hidden=()):
     """
     Draw distinct values from a categorical slot profile.
 
-    Values too rare for the profile to give a share are named under `rare` and
-    split the `other` share between them, so they still turn up.
+    The profile gives a share to each value enough participants hold and lumps
+    the rest into `other` without naming them. `hidden` is what that remainder
+    could be, taken from the schema; the `other` share is split between them.
     """
     weights = dict(profile.get("values", {}))
-    rare = profile.get("rare", [])
-    if rare and profile.get("other", 0) > 0:
-        for value in rare:
-            weights[value] = weights.get(value, 0) + profile["other"] / len(rare)
+    if hidden and profile.get("other", 0) > 0:
+        for value in hidden:
+            weights[value] = profile["other"] / len(hidden)
     if allowed is not None:
         weights = {value: weight for value, weight in weights.items() if value in allowed}
 
@@ -233,6 +238,8 @@ class StudyEmitter:
         self.counter = 0
         self.skipped = []
         self.from_schema = []
+        self.floor_filled = {}
+        self.universe = config["universe"] or {}
         self.drawer = SchemaDrawer(view, self.rng, config) if view else None
         self.added = {}
         for name in config["add_slots"] if view else []:
@@ -307,7 +314,8 @@ class StudyEmitter:
             elif kind == "numeric":
                 value = self.numeric(participant, (entity, key, name), profile)
             else:
-                values = [coerce(v) for v in pick(self.rng, profile)]
+                hidden = self.drawer.unnamed(entity, name, profile) if self.drawer else ()
+                values = [coerce(v) for v in pick(self.rng, profile, hidden=hidden)]
                 value = (values if profile.get("multivalued") else values[0]) if values else None
             if value is not None and value != []:
                 set_path(record, name, value)
@@ -410,39 +418,54 @@ class StudyEmitter:
                 out.append(record)
 
     def emit_entity(self, entity, participants):
-        """Draw every group of an entity, including the ones too rare to be profiled."""
+        """Draw every group of an entity that the profile describes."""
         profile = self.entities[entity]
-        if profile.get("suppressed"):
-            self.skipped.append(f"{entity}: too few participants in the real study to describe")
-            return
         if entity in SINGLETONS:
             participants = participants[:1]
-
         for key, group in profile["groups"].items():
             if key in self.excluded_concepts:
                 continue
             members = self.choose_members(entity, group, participants)
             self.emit_group(entity, profile["group_by"], key, group, members)
 
-        rare = profile.get("rare_groups")
+    def fill_floor(self, entity, keys, participants):
+        """
+        Emit the concepts a class can carry that the profile does not describe.
+
+        Such a concept may be held by a few participants or by none; the profile
+        does not say, and what is emitted here is the same either way. Records
+        are drawn from the schema when there is one. Without it they borrow the
+        shape of the class's most common concept, which keeps them plausible
+        but gives a rare measurement the values of a different one.
+        """
         floor = self.config["rare_floor"]
-        if rare and floor:
-            # Rare concepts share one pooled description. When even the pool was too
-            # small to release, borrow the shape of the class's most common concept:
-            # a rare concept drawn with borrowed detail is still better than a missing one.
-            described = rare["pooled"]
-            if not described and profile["groups"]:
-                described = max(profile["groups"].values(), key=lambda group: group["n_records"] or 0)
-                self.skipped.append(
-                    f"{entity}: {len(rare['keys'])} rare concepts drawn with the shape of the most common one"
-                )
-            if not described:
-                self.skipped.append(f"{entity}: {len(rare['keys'])} rare concepts with nothing to describe them")
-                return
-            for key in rare["keys"]:
-                if key not in self.excluded_concepts:
-                    members = self.rng.sample(participants, min(floor, len(participants)))
-                    self.emit_group(entity, profile["group_by"], key, described, members)
+        profile = self.entities.get(entity, {"groups": {}, "group_by": None})
+        missing = [str(k) for k in keys if str(k) not in profile["groups"] and str(k) not in self.excluded_concepts]
+        if not missing or not floor:
+            return
+        use_schema = self.drawer and self.drawer.has_class(entity)
+        group_by = profile["group_by"] or (self.drawer.concept_slot(entity) if use_schema else None)
+        if not group_by or not (use_schema or profile["groups"]):
+            self.skipped.append(f"{entity}: {len(missing)} concepts not in the profile, and nothing to draw them from")
+            return
+
+        borrowed = None if use_schema else max(profile["groups"].values(), key=lambda g: g["n_records"] or 0)
+        out = self.records.setdefault(entity, [])
+        for key in missing:
+            members = self.rng.sample(participants, min(floor, len(participants)))
+            if borrowed:
+                self.emit_group(entity, group_by, key, borrowed, members)
+                continue
+            for participant in members:
+                self.counter += 1
+                visits = list(participant.visits.values())
+                visit_id = self.rng.choice(visits) if visits else None
+                record = self.drawer.record(entity, participant, visit_id, new_id(self.slug, entity, self.counter))
+                record[group_by] = key
+                out.append(record)
+        self.floor_filled[entity] = sorted(missing)
+        if borrowed:
+            self.skipped.append(f"{entity}: {len(missing)} concepts drawn with the shape of the most common one")
 
     def emit_from_schema(self, entity, participants):
         """
@@ -477,10 +500,14 @@ class StudyEmitter:
             if self.wanted(entity):
                 self.emit_entity(entity, participants)
 
-        # Classes asked for by name that no profile describes come from the schema.
-        for entity in self.config["entities"] or []:
-            described = entity in self.entities and not self.entities[entity].get("suppressed")
-            if described or not self.drawer:
+        allowed = self.config["entities"]
+        for entity, keys in self.universe.items():
+            if allowed is None or entity in allowed:
+                self.fill_floor(entity, keys, participants)
+
+        # Classes asked for by name that nothing else describes come from the schema.
+        for entity in allowed or []:
+            if entity in self.entities or entity in self.universe or not self.drawer:
                 continue
             if self.drawer.has_class(entity):
                 self.emit_from_schema(entity, participants)
@@ -514,6 +541,7 @@ def load_config(path):
     """Read the corpus configuration, filling in defaults."""
     config = {**DEFAULTS, **(yaml.safe_load(Path(path).read_text()) or {})}
     config["profiles"] = Path(path).parent / config["profiles"]
+    config["config_dir"] = Path(path).parent
     if config["schema"]:
         config["schema"] = Path(path).parent / config["schema"]
     return config
@@ -523,28 +551,34 @@ def emit_study(study, config, view=None):
     """
     Draw one configured study.
 
-    Returns its records by entity, any notes on what was left out, and the
-    classes and slots that were drawn from the schema, not from the profile.
+    Returns its records by entity, any notes on what was left out, and what was
+    not drawn from the profile: classes and slots that came from the schema, and
+    the concepts emitted because the study can carry them.
     """
     profile = json.loads((config["profiles"] / study["profile"]).read_text())
     settings = {**config, **{k: v for k, v in study.items() if k in DEFAULTS}}
+    if isinstance(settings["universe"], (str, Path)):
+        path = Path(config.get("config_dir", ".")) / settings["universe"]
+        settings["universe"] = yaml.safe_load(path.read_text()) or {}
     emitter = StudyEmitter(study["slug"], profile, settings, view)
     records = emitter.run()
     replacements = study.get("replace", {})
     records = {entity: [replace_text(r, replacements) for r in rows] for entity, rows in records.items()}
-    return records, emitter.skipped, emitter.from_schema
+    provenance = {"from_schema": sorted(emitter.from_schema), "floor_filled": emitter.floor_filled}
+    return records, emitter.skipped, provenance
 
 
-def write_study(out_dir, slug, records, from_schema=()):
+def write_study(out_dir, slug, records, provenance=None):
     """
     Write one JSONL file per top-level entity, laid out like linkml-map output.
 
-    Beside them, `provenance.json` names what was drawn from the schema, so
-    nobody mistakes those classes and slots for a description of the real study.
+    Beside them, `provenance.json` names what did not come from the profile, so
+    nobody mistakes it for a description of the real study.
     """
     mapped = out_dir / slug / "mapped-data"
     mapped.mkdir(parents=True, exist_ok=True)
-    (out_dir / slug / "provenance.json").write_text(json.dumps({"from_schema": sorted(from_schema)}, indent=2) + "\n")
+    provenance = provenance or {"from_schema": [], "floor_filled": {}}
+    (out_dir / slug / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
     for entity, rows in records.items():
         path = mapped / f"{FILE_PREFIX}-{entity}-{FILE_POSTFIX}.jsonl"
         with open(path, "w") as fh:
@@ -568,15 +602,17 @@ def main(argv=None):
         config["schema"] = args.schema
     view = load_view(config["schema"]) if config["schema"] else None
     for study in config["studies"]:
-        records, skipped, from_schema = emit_study(study, config, view)
-        write_study(args.out, study["slug"], records, from_schema)
+        records, skipped, provenance = emit_study(study, config, view)
+        write_study(args.out, study["slug"], records, provenance)
         print(study["slug"])
         for entity, rows in sorted(records.items()):
-            mark = "  (from the schema)" if entity in from_schema else ""
+            mark = "  (from the schema)" if entity in provenance["from_schema"] else ""
             print(f"  {entity:28} {len(rows):7} records{mark}")
-        for name in from_schema:
+        for name in provenance["from_schema"]:
             if "." in name:
                 print(f"  note — {name}: added from the schema")
+        for entity, keys in provenance["floor_filled"].items():
+            print(f"  note — {entity}: {len(keys)} concepts emitted that the profile does not describe")
         for note in skipped:
             print(f"  note — {note}")
     return 0

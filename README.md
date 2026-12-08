@@ -83,25 +83,46 @@ study, so `emit` marks them in its output and lists them in each study's
 
 Everything `profile` writes is aggregate, and these rules apply to all of it:
 
-- No value is reported unless at least `--min-cell` (default 10) distinct
-  participants share it. Rarer values are folded into an `other` share, which is
+- Nothing is reported about fewer than `--min-cell` distinct participants. The
+  default is 21, so nothing is said about 20 or fewer (the All of Us rule), and
+  it cannot be set below 11 (the CMS rule).
+- A value fewer participants hold is folded into an `other` share, which is
   never left small enough to subtract back out.
-- A concept, or a whole class, with fewer participants than that gets no
-  statistics of its own.
+- A concept, or a whole class, with fewer participants is left out entirely: no
+  statistics, no name, and no count of how many were left out.
 - Counts are rounded to the nearest `--round-to` (default 10).
 - Numeric slots report mean, standard deviation and quantiles, never a minimum
   or maximum, and a quantile only when enough participants sit beyond it.
 - Identifiers and references report a fill rate and nothing else.
 
-Small groups are not silently dropped. A rare concept or value is still *named*
-when it is coded (a CURIE or an enum value), and rare concepts are described
-together when their pooled size allows, so they can be represented in synthetic
-data. Naming one discloses that between one and `min-cell − 1` participants have
-it, and nothing more. Free text is never named.
+`--show-hidden` prints how many concepts were too small to report, to judge the
+threshold while still inside the environment. Those counts are not in the
+profile and should not leave with it.
 
-These rules reduce the risk of disclosure. They are not a formal guarantee, and
-a profile should still be reviewed under the release policy of the environment
-it was made in before it leaves.
+**Profile a study once per data release**, over all its consent groups together
+or over one of them, never both. Two profiles of overlapping participants can
+be subtracted from one another to isolate a group smaller than either reports.
+Pooling consent groups is also a use of each group's data, so check it against
+the most restrictive consent among them first.
+
+These rules follow established practice for releasing aggregates. They are not
+a formal guarantee, and a profile should still be reviewed under the release
+policy of the environment it was made in before it leaves.
+
+### Small groups are represented without being disclosed
+
+Leaving small groups out of the profile would normally mean leaving them out of
+the synthetic data. To avoid that, `emit` takes the list of concepts a study can
+carry from somewhere that is not the data: a `universe` file, built from the
+study's mapping specifications. Every concept in it that the profile does not
+describe is emitted for a few participants (`rare_floor`), with values drawn
+from the schema. A slot's `other` share is likewise spread over the values its
+enumeration permits.
+
+A concept that appears this way may be held by a few real participants or by
+none. The synthetic data is the same either way, so its presence says only that
+the study maps it. Each study's `provenance.json` lists the concepts emitted
+this way.
 
 ## What synthetic data from a profile is and is not
 
@@ -112,8 +133,9 @@ objects occur together. A participant's repeated measures resemble each other.
 It does not preserve what a profile does not record. Slots are drawn
 independently within a record, so a diagnosis does not shift the measurements
 it explains, and a participant's status for a condition can differ between
-visits. Rare concepts are given to a fixed small number of participants, which
-over-represents them in a small synthetic study.
+visits. Concepts the profile does not describe are given to a fixed small
+number of participants with values from the schema, so they are present but
+carry nothing of the real study, including whether it has them at all.
 
 ## Assumptions
 

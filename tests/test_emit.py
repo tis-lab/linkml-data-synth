@@ -2,7 +2,7 @@
 Tests for the profile-driven emitter.
 
 The profile here is small enough to read: one visit, one condition most
-participants have, one concept too rare to be described, and a blood pressure
+participants have, and a blood pressure
 set whose two readings must stay together.
 """
 
@@ -39,7 +39,6 @@ def entity(group_by, groups, **extra):
         "n_records": 100,
         "n_participants": 100,
         "group_by": group_by,
-        "groups_suppressed": 0,
         "groups": groups,
         **extra,
     }
@@ -94,7 +93,6 @@ PROFILE = {
         "Condition": entity(
             "condition_concept",
             {"MONDO:0005148": group(0.8, CONDITION_SLOTS)},
-            rare_groups={"keys": ["MONDO:0000001"], "pooled": group(0.05, CONDITION_SLOTS)},
         ),
         "MeasurementObservationSet": entity(
             None,
@@ -154,10 +152,19 @@ def test_prevalence_and_shares_follow_the_profile():
     assert 0.4 < filled < 0.6
 
 
-def test_rare_concept_is_represented_at_the_floor():
-    rare = [c for c in emit(rare_floor=2)["Condition"] if c["condition_concept"] == "MONDO:0000001"]
-    assert len(rare) == 2
-    assert not [c for c in emit(rare_floor=0)["Condition"] if c["condition_concept"] == "MONDO:0000001"]
+def test_concept_the_profile_does_not_describe_is_emitted_at_the_floor():
+    """A concept the study can carry is emitted whether or not the profile mentions it."""
+    universe = {"Condition": ["MONDO:0005148", "MONDO:0000001"]}
+
+    def rare(**settings):
+        return [c for c in emit(**settings)["Condition"] if c["condition_concept"] == "MONDO:0000001"]
+
+    assert len(rare(rare_floor=2, universe=universe)) == 2
+    assert not rare(rare_floor=0, universe=universe)
+    assert not rare(rare_floor=2)
+    # The described concept is drawn from its profile, not topped up.
+    described = [c for c in emit(universe=universe)["Condition"] if c["condition_concept"] == "MONDO:0005148"]
+    assert len(described) == len([c for c in emit()["Condition"] if c["condition_concept"] == "MONDO:0005148"])
 
 
 def test_nested_observations_keep_their_combination():
