@@ -458,6 +458,7 @@ class StudyEmitter:
         out = self.records.setdefault(entity, [])
         for key in missing:
             members = self.rng.sample(participants, min(floor, len(participants)))
+            values = fixed.get(key) or fixed.get(coerce(key)) or {}
             start = len(out)
             if borrowed:
                 self.emit_group(entity, group_by, key, borrowed, members)
@@ -465,11 +466,13 @@ class StudyEmitter:
                 self.counter += 1
                 visits = list(participant.visits.values())
                 visit_id = self.rng.choice(visits) if visits else None
-                record = self.drawer.record(entity, participant, visit_id, new_id(self.slug, entity, self.counter))
-                record[group_by] = key
-                out.append(record)
+                given = {group_by: key, **{name: None for name in values if SEP not in name}}
+                record = self.drawer.record(
+                    entity, participant, visit_id, new_id(self.slug, entity, self.counter), given=given
+                )
+                out.append({name: value for name, value in record.items() if value is not None})
             for record in out[start:]:
-                for name, value in (fixed.get(key) or fixed.get(coerce(key)) or {}).items():
+                for name, value in values.items():
                     if f"{entity}.{name}" not in self.excluded_slots:
                         set_path(record, name, self.rng.choice(value) if isinstance(value, list) else value)
         self.floor_filled[entity] = sorted(missing)
