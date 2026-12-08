@@ -88,7 +88,7 @@ def profile_dir(tmp_path):
         (mapped / f"{name}.yaml").write_text(yaml.safe_dump_all(records))
     profiles = tmp_path / "profiles"
     profiles.mkdir()
-    (profiles / "study.json").write_text(json.dumps(build_profile([mapped], "TEST")))
+    (profiles / "study.json").write_text(json.dumps(build_profile([mapped], "TEST", min_cell=11)))
     return profiles
 
 
@@ -101,8 +101,8 @@ def emit(profile_dir, schema, **settings):
 def test_class_missing_from_the_profile_is_drawn_from_the_schema(profile_dir, schema):
     """A class asked for by name that no profile describes gets valid records, and is reported."""
     entities = ["Participant", "Visit", "Condition", "Procedure"]
-    records, _, from_schema = emit(profile_dir, schema, entities=entities)
-    assert from_schema == ["Procedure"]
+    records, _, provenance = emit(profile_dir, schema, entities=entities)
+    assert provenance["from_schema"] == ["Procedure"]
     procedures = records["Procedure"]
     assert 20 < len(procedures) < 80
     participants = {r["id"] for r in records["Participant"]}
@@ -120,8 +120,8 @@ def test_class_missing_from_the_profile_is_drawn_from_the_schema(profile_dir, sc
 
 def test_class_is_not_drawn_from_the_schema_unless_asked_for(profile_dir, schema):
     """Without the class named in `entities`, the schema adds nothing."""
-    records, _, from_schema = emit(profile_dir, schema)
-    assert "Procedure" not in records and from_schema == []
+    records, _, provenance = emit(profile_dir, schema)
+    assert "Procedure" not in records and provenance["from_schema"] == []
 
 
 def test_configured_values_fill_what_the_schema_leaves_open(profile_dir, schema):
@@ -135,10 +135,33 @@ def test_configured_values_fill_what_the_schema_leaves_open(profile_dir, schema)
 
 def test_slot_can_be_added_to_a_profiled_class(profile_dir, schema):
     """A slot the real data never fills is added on request, and reported."""
-    records, notes, from_schema = emit(profile_dir, schema, add_slots=["Condition.condition_status", "Condition.nope"])
-    assert from_schema == ["Condition.condition_status"]
+    records, notes, provenance = emit(profile_dir, schema, add_slots=["Condition.condition_status", "Condition.nope"])
+    assert provenance["from_schema"] == ["Condition.condition_status"]
     assert {r["condition_status"] for r in records["Condition"]} == {"PRESENT", "ABSENT"}
     assert any("Condition.nope" in note for note in notes)
+
+
+def test_concepts_the_study_can_carry_are_drawn_from_the_schema(profile_dir, schema):
+    """With a schema, a concept the profile does not describe gets valid records of its own."""
+    universe = {"Condition": ["MONDO:0005148", "MONDO:0000001"], "Procedure": ["OMOP:1", "OMOP:2"]}
+    records, _, provenance = emit(profile_dir, schema, universe=universe, rare_floor=3)
+    assert provenance["floor_filled"] == {"Condition": ["MONDO:0000001"], "Procedure": ["OMOP:1", "OMOP:2"]}
+    assert provenance["from_schema"] == []
+    assert len([r for r in records["Condition"] if r["condition_concept"] == "MONDO:0000001"]) == 3
+    assert sorted(r["procedure_concept"] for r in records["Procedure"]) == ["OMOP:1"] * 3 + ["OMOP:2"] * 3
+    assert validate(schema, records)["Procedure"]["failed"] == 0
+
+
+def test_hidden_share_is_spread_over_the_values_the_schema_permits(profile_dir, schema):
+    """A slot's `other` share is drawn from the enumeration, since the profile names nothing in it."""
+    profile = json.loads((profile_dir / "study.json").read_text())
+    slots = profile["entities"]["Condition"]["groups"]["MONDO:0005148"]["slots"]
+    slots["condition_status"] = {"fill": 1.0, "kind": "categorical", "values": {"PRESENT": 0.7}, "other": 0.3}
+    (profile_dir / "study.json").write_text(json.dumps(profile))
+    records, _, _ = emit(profile_dir, schema)
+    statuses = [r["condition_status"] for r in records["Condition"]]
+    assert set(statuses) == {"PRESENT", "ABSENT"}
+    assert 0.15 < statuses.count("ABSENT") / len(statuses) < 0.45
 
 
 def test_required_slot_with_nothing_to_draw_from_is_reported(profile_dir, schema):
@@ -153,12 +176,15 @@ def test_required_slot_with_nothing_to_draw_from_is_reported(profile_dir, schema
 
 def test_validate_command_reports_invalid_records(profile_dir, schema, tmp_path, capsys):
     """The command passes on what was emitted and names the kind of problem when a record is wrong."""
-    records, _, from_schema = emit(profile_dir, schema, entities=["Participant", "Visit", "Condition", "Procedure"])
-    write_study(tmp_path / "out", "study_one", records, from_schema)
+    records, _, provenance = emit(profile_dir, schema, entities=["Participant", "Visit", "Condition", "Procedure"])
+    write_study(tmp_path / "out", "study_one", records, provenance)
     mapped = tmp_path / "out" / "study_one" / "mapped-data"
     arguments = ["--schema", str(schema), "--mapped-dir", str(mapped), "--prefix", "SYNTH", "--postfix=-data"]
     assert main(arguments) == 0
-    assert json.loads((mapped.parent / "provenance.json").read_text()) == {"from_schema": ["Procedure"]}
+    assert json.loads((mapped.parent / "provenance.json").read_text()) == {
+        "from_schema": ["Procedure"],
+        "floor_filled": {},
+    }
 
     path = mapped / "SYNTH-Procedure--data.jsonl"
     broken = [json.loads(line) | {"procedure_status": "MAYBE"} for line in path.read_text().splitlines()]

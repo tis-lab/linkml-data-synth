@@ -15,7 +15,7 @@ from linkml_data_synth.profile import (
     profile_slot,
 )
 
-MIN_CELL = 10
+MIN_CELL = 11
 
 
 def write_yaml(path, records):
@@ -71,41 +71,39 @@ def mapped_dir(tmp_path):
     return tmp_path
 
 
-def test_rare_group_is_named_but_not_described(mapped_dir):
-    """A concept held by fewer participants than the threshold is named and gets no statistics."""
-    condition = build_profile([mapped_dir], "TEST")["entities"]["Condition"]
+def test_rare_group_is_left_out_without_trace(mapped_dir):
+    """A concept held by fewer participants than the threshold appears nowhere in the profile."""
+    profile = build_profile([mapped_dir], "TEST", min_cell=MIN_CELL)
+    condition = profile["entities"]["Condition"]
     assert list(condition["groups"]) == ["MONDO:0005148"]
-    assert condition["groups_suppressed"] == 1
-    assert condition["rare_groups"] == {"keys": ["MONDO:0000001"], "pooled": None}
+    assert set(condition) == {"n_records", "n_participants", "group_by", "groups"}
+    assert "MONDO:0000001" not in json.dumps(profile)
 
 
-def test_rare_groups_are_described_together_when_large_enough():
-    """Small groups that are jointly large enough share one pooled description."""
-    frame = pd.DataFrame(
-        {
-            PID: [f"p{i}" for i in range(60)],
-            "condition_concept": ["MONDO:1"] * 40 + ["MONDO:2"] * 7 + ["MONDO:3"] * 7 + ["free text"] * 6,
-            "condition_status": ["PRESENT"] * 60,
-        }
-    )
-    profile = profile_entity(frame, 60, MIN_CELL, 10, "condition_concept")
-    assert profile["groups_suppressed"] == 3
-    assert profile["rare_groups"]["keys"] == ["MONDO:2", "MONDO:3"]
-    assert profile["rare_groups"]["pooled"]["slots"]["condition_status"]["values"] == {"PRESENT": 1.0}
-
-
-def test_rare_coded_values_are_named_and_free_text_is_not():
-    """Rare CURIEs and enum values are listed without a share; anything else stays hidden."""
+def test_rare_values_are_not_named():
+    """Values too few participants hold are counted in `other` and never listed, coded or not."""
     values = pd.Series(["OMOP:8527"] * 30 + ["OMOP:8657"] * 4 + ["MORE_THAN_ONE"] * 4 + ["SUBJ0042"] * 4)
     pids = pd.Series([f"p{i}" for i in range(42)])
     profile = profile_slot("race", values, pids, MIN_CELL)
-    assert profile["values"] == {"OMOP:8527": round(30 / 42, 4)}
-    assert profile["rare"] == ["MORE_THAN_ONE", "OMOP:8657"]
+    assert profile == {"fill": 1.0, "kind": "categorical", "values": {"OMOP:8527": round(30 / 42, 4)}, "other": 0.2857}
+
+
+def test_default_threshold_hides_twenty_or_fewer_and_cannot_go_below_eleven(mapped_dir, tmp_path_factory):
+    """By default nothing is said about 20 or fewer participants; the floor is 11."""
+    group = build_profile([mapped_dir], "TEST")["entities"]["Condition"]["groups"]["MONDO:0005148"]
+    assert "PRESENT" not in group["slots"]["condition_status"]["values"]
+
+    with pytest.raises(ValueError, match="min_cell"):
+        build_profile([mapped_dir], "TEST", min_cell=10)
+    out = tmp_path_factory.mktemp("out") / "profile.json"
+    with pytest.raises(SystemExit):
+        main(["--mapped-dir", str(mapped_dir), "--study", "TEST", "--output", str(out), "--min-cell", "10"])
+    assert not out.exists()
 
 
 def test_group_reports_fill_shares_and_joined_visit_age(mapped_dir):
     """A group carries slot shares and the age of the visit it references."""
-    group = build_profile([mapped_dir], "TEST")["entities"]["Condition"]["groups"]["MONDO:0005148"]
+    group = build_profile([mapped_dir], "TEST", min_cell=MIN_CELL)["entities"]["Condition"]["groups"]["MONDO:0005148"]
     assert group["n_participants"] == 40
     assert group["participant_fraction"] == 1.0
     assert group["slots"]["condition_status"]["values"] == {"ABSENT": 0.7, "PRESENT": 0.3}
@@ -116,7 +114,7 @@ def test_group_reports_fill_shares_and_joined_visit_age(mapped_dir):
 
 def test_nested_objects_are_profiled_as_their_own_entity(mapped_dir):
     """Observations inside a set are grouped by type and inherit the set's visit."""
-    entities = build_profile([mapped_dir], "TEST")["entities"]
+    entities = build_profile([mapped_dir], "TEST", min_cell=MIN_CELL)["entities"]
     group = entities["MeasurementObservationSet.observations"]["groups"]["OMOP:4152194"]
     assert group["slots"]["value_quantity__unit"]["values"] == {"mm[Hg]": 1.0}
     assert group["slots"]["associated_visit__name"]["values"] == {"EXAM 1": 1.0}
@@ -127,7 +125,7 @@ def test_nested_objects_are_profiled_as_their_own_entity(mapped_dir):
 
 def test_visits_are_grouped_by_name(mapped_dir):
     """Each visit is profiled on its own, so attendance and age are known per visit."""
-    visit = build_profile([mapped_dir], "TEST")["entities"]["Visit"]
+    visit = build_profile([mapped_dir], "TEST", min_cell=MIN_CELL)["entities"]["Visit"]
     assert visit["group_by"] == "name"
     assert visit["groups"]["EXAM 1"]["participant_fraction"] == 1.0
     assert visit["groups"]["EXAM 1"]["slots"]["age_at_visit_start"]["kind"] == "numeric"
@@ -135,7 +133,7 @@ def test_visits_are_grouped_by_name(mapped_dir):
 
 def test_identifiers_are_never_emitted(mapped_dir):
     """No participant identifier appears anywhere in the written profile."""
-    text = json.dumps(build_profile([mapped_dir], "TEST"))
+    text = json.dumps(build_profile([mapped_dir], "TEST", min_cell=MIN_CELL))
     assert "SUBJp00" not in text
     assert "c-p00" not in text
     assert '"p00"' not in text
@@ -143,7 +141,7 @@ def test_identifiers_are_never_emitted(mapped_dir):
 
 def test_counts_are_rounded(mapped_dir):
     """Counts are rounded to the requested multiple."""
-    profile = build_profile([mapped_dir], "TEST", round_to=25)
+    profile = build_profile([mapped_dir], "TEST", min_cell=MIN_CELL, round_to=25)
     assert profile["n_participants"] == 50
     assert profile["entities"]["Condition"]["n_records"] == 50
 
@@ -186,15 +184,13 @@ def test_multivalued_slot_counts_each_value():
     assert profile["values"] == {"X": round(40 / 60, 4), "Y": round(20 / 60, 4)}
 
 
-def test_small_entity_is_suppressed():
-    """An entity with too few participants reports only that it exists and which slots it has."""
+def test_small_entity_is_left_out(mapped_dir):
+    """An entity with too few participants is absent from the profile altogether."""
     frame = pd.DataFrame({PID: ["a", "b", "c"], "condition_concept": ["X", "X", "X"]})
-    profile = profile_entity(frame, 100, MIN_CELL, 10, "condition_concept")
-    assert profile["suppressed"] is True
-    assert profile["groups"] == {}
-    assert profile["n_records"] is None
-    assert profile["n_participants"] == "<min_cell"
-    assert profile["slots_present"] == ["condition_concept"]
+    assert profile_entity(frame, 100, MIN_CELL, 10, "condition_concept") is None
+
+    write_yaml(mapped_dir / "Procedure.yaml", [{"id": "x", "associated_participant": "p00"}])
+    assert "Procedure" not in build_profile([mapped_dir], "TEST", min_cell=MIN_CELL)["entities"]
 
 
 def test_tsv_and_yaml_give_the_same_profile(mapped_dir, tmp_path_factory):
@@ -207,8 +203,8 @@ def test_tsv_and_yaml_give_the_same_profile(mapped_dir, tmp_path_factory):
                 frame[column] = frame[column].map(json.dumps)
         frame.to_csv(tsv_dir / f"{path.stem}.tsv", sep="\t", index=False)
 
-    from_yaml = build_profile([mapped_dir], "TEST")
-    from_tsv = build_profile([tsv_dir], "TEST")
+    from_yaml = build_profile([mapped_dir], "TEST", min_cell=MIN_CELL)
+    from_tsv = build_profile([tsv_dir], "TEST", min_cell=MIN_CELL)
     assert from_tsv["source_format"] == "tsv"
     assert from_tsv["entities"] == from_yaml["entities"]
 
@@ -216,7 +212,7 @@ def test_tsv_and_yaml_give_the_same_profile(mapped_dir, tmp_path_factory):
 def test_main_writes_profile_and_fails_on_empty_input(mapped_dir, tmp_path_factory):
     """The CLI writes the profile, and reports an input directory with nothing to read."""
     out = tmp_path_factory.mktemp("out") / "profile.json"
-    assert main(["--mapped-dir", str(mapped_dir), "--study", "TEST", "--output", str(out)]) == 0
+    assert main(["--mapped-dir", str(mapped_dir), "--study", "TEST", "--output", str(out), "--min-cell", "11"]) == 0
     assert json.loads(out.read_text())["study"] == "TEST"
 
     empty = tmp_path_factory.mktemp("empty")
@@ -227,7 +223,7 @@ def test_prefix_and_postfix_are_stripped_from_entity_names(mapped_dir):
     """Entity names are recovered from files the map step named with a prefix and postfix."""
     for path in list(mapped_dir.glob("*.yaml")):
         path.rename(path.with_name(f"SYNTH-{path.stem}--data.yaml"))
-    profile = build_profile([mapped_dir], "TEST", prefix="SYNTH", postfix="-data")
+    profile = build_profile([mapped_dir], "TEST", min_cell=MIN_CELL, prefix="SYNTH", postfix="-data")
     assert "Condition" in profile["entities"]
     assert profile["entities"]["Visit"]["group_by"] == "name"
 
@@ -240,7 +236,9 @@ def test_visit_without_an_id_does_not_claim_records_that_have_no_visit(tmp_path)
         tmp_path / "Condition.yaml",
         [{"id": f"c-{p}", "associated_participant": p, "condition_concept": "MONDO:0005148"} for p in people],
     )
-    slots = build_profile([tmp_path], "TEST")["entities"]["Condition"]["groups"]["MONDO:0005148"]["slots"]
+    slots = build_profile([tmp_path], "TEST", min_cell=MIN_CELL)["entities"]["Condition"]["groups"]["MONDO:0005148"][
+        "slots"
+    ]
     assert "associated_visit__name" not in slots
 
 
@@ -265,3 +263,14 @@ def test_reference_slot_is_recognised_by_name_when_ids_are_not_uuids():
     pids = pd.Series([f"p{i}" for i in range(40)])
     profile = profile_slot("associated_participant", pids, pids, MIN_CELL)
     assert profile == {"fill": 1.0, "kind": "reference"}
+
+
+def test_hidden_groups_are_counted_only_on_request(mapped_dir, tmp_path_factory, capsys):
+    """The count of groups left out is printed when asked for and is never in the profile."""
+    out = tmp_path_factory.mktemp("out") / "profile.json"
+    arguments = ["--mapped-dir", str(mapped_dir), "--study", "TEST", "--output", str(out), "--min-cell", "11"]
+    main(arguments)
+    assert "too small" not in capsys.readouterr().out
+    main([*arguments, "--show-hidden"])
+    assert "Condition                                    1 groups      1 too small to report" in capsys.readouterr().out
+    assert "too small" not in out.read_text() and "hidden" not in out.read_text()

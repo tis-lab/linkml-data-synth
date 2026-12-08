@@ -76,7 +76,7 @@ def write_source(directory):
                     if rng.random() < 0.6:
                         record["condition_provenance"] = "STUDY_RECORD"
                     conditions.append(record)
-        # A concept only a few participants have: named in the profile, not described.
+        # A concept only a few participants have: the profile must not mention it.
         if i < 4:
             conditions.append({"id": f"r{i}", "associated_participant": pid, "condition_concept": "MONDO:0000001"})
 
@@ -100,12 +100,16 @@ def test_synthetic_study_matches_the_profile_it_was_drawn_from(tmp_path):
         cli.main(["profile", "--mapped-dir", str(source), "--study", "RS", "--output", str(profiles / "rs.json")]) == 0
     )
 
+    assert "MONDO:0000001" not in (profiles / "rs.json").read_text(), "a rare concept leaves no trace"
+
     config = tmp_path / "corpus.yaml"
     config.write_text(
         yaml.safe_dump(
             {
                 "participants": 1000,
                 "profiles": "profiles",
+                # What the study can carry, known without looking at its data.
+                "universe": {"Condition": ["MONDO:0005148", "MONDO:0005044", "MONDO:0000001"]},
                 "studies": [
                     {"slug": "synthetic", "profile": "rs.json", "replace": {"Real Study (RS)": "Example", "RS": "EX"}}
                 ],
@@ -119,7 +123,7 @@ def test_synthetic_study_matches_the_profile_it_was_drawn_from(tmp_path):
     emitted = mapped / f"{FILE_PREFIX}-Condition-{FILE_POSTFIX}.jsonl"
     text = emitted.read_text() + (mapped / f"{FILE_PREFIX}-Participant-{FILE_POSTFIX}.jsonl").read_text()
     assert "REAL" not in text and "Real Study" not in text
-    assert "MONDO:0000001" in text, "a rare concept is still represented"
+    assert "MONDO:0000001" in text, "a concept the study can carry is represented anyway"
 
     synthetic = build_profile([mapped], "synthetic", prefix=FILE_PREFIX, postfix=FILE_POSTFIX)
     renamed = replace_text((profiles / "rs.json").read_text(), {"RS": "EX", "Real Study (RS)": "Example"})

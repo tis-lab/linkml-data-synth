@@ -17,16 +17,21 @@ Disclosure control is applied to everything written:
 - No value is emitted unless at least ``min_cell`` distinct participants share it.
   Rarer values are folded into an ``other`` share, which is itself never left smaller
   than ``min_cell`` participants.
-- A concept group, or a whole entity, with fewer than ``min_cell`` participants gets
-  no statistics of its own.
-- Small groups and rare values are still *named* when they are coded (a CURIE or an
-  enum value), so a consumer can represent them instead of losing them. Naming one
-  says that between one and ``min_cell - 1`` participants have it, and nothing more.
-  Small groups are also described together when their pooled size allows it.
+- A concept group, or a whole entity, with fewer than ``min_cell`` participants is
+  left out entirely: no statistics, no name, and no count of how many were left
+  out. A consumer that wants small groups represented takes their names from a
+  public source such as the schema, so that a name appearing says nothing about
+  whether any participant has it.
+- ``min_cell`` defaults to 21, so nothing is said about 20 or fewer participants
+  (the All of Us rule), and cannot be set below 11 (the CMS rule).
 - Counts are rounded to the nearest ``round_to``.
 - Numeric slots report mean, standard deviation and quantiles — never a minimum or a
   maximum — and a quantile only when ``min_cell`` participants sit beyond it.
 - Identifiers and references report a fill rate and nothing else.
+
+Profile a study once per data release, over all its consent groups together or over
+one of them. Two profiles of overlapping participants can be subtracted from one
+another to isolate a group smaller than either would report.
 
 These rules reduce the risk of disclosure; they are not a formal guarantee. A profile
 should still be reviewed under the release policy of the environment it was made in.
@@ -46,7 +51,7 @@ from typing import Any
 import pandas as pd
 import yaml
 
-PROFILE_VERSION = 1
+PROFILE_VERSION = 2
 
 # Separator linkml-map uses when it flattens a nested slot into a TSV column.
 SEP = "__"
@@ -82,17 +87,12 @@ INTERNAL = (PID, PARENT_VISIT)
 
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 
-# A CURIE (`MONDO:0005148`) or an enum-style value (`STUDY_SITE_VISIT`). Only values
-# of this form are ever named without a count: free text and anything that could be
-# an identifier are not.
-_CODED_RE = re.compile(r"^(?:[A-Za-z][\w.]*:[\w.\-/]+|[A-Z][A-Z_\-]+)$")
-
 _INTEGRAL_FLOAT_RE = re.compile(r"^-?\d+\.0$")
 
-# A slot with more rare coded values than this is more likely carrying identifiers
-# than a vocabulary, so none of them are named.
-MAX_RARE = 500
-BELOW_MIN_CELL = "<min_cell"
+# Nothing is reported about this many participants or fewer by default (All of Us),
+# and the threshold cannot be lowered past the CMS rule of ten or fewer.
+DEFAULT_MIN_CELL = 21
+LOWEST_MIN_CELL = 11
 
 
 def _is_missing(value: Any) -> bool:
@@ -114,11 +114,6 @@ def _parse_cell(value: Any) -> Any:
         return ast.literal_eval(value)
     except (ValueError, SyntaxError):
         return value
-
-
-def _is_coded(value: str) -> bool:
-    """Return True for a CURIE or an enum-style value, which name a concept rather than a person."""
-    return bool(_CODED_RE.match(value))
 
 
 def _category_key(value: Any) -> str:
@@ -385,13 +380,7 @@ def _categorical_profile(values: pd.Series, pids: pd.Series, min_cell: int) -> d
     total = len(table)
     shares = {value: round(int(stats.loc[value, "records"]) / total, 4) for value in kept}
     other = total - int(stats.loc[kept, "records"].sum())
-    profile = {"kind": "categorical", "values": shares, "other": round(other / total, 4)}
-
-    # Name the coded values behind `other` so a consumer can still represent them.
-    rare = sorted(value for value in stats.index if value not in kept and _is_coded(value))
-    if 0 < len(rare) <= MAX_RARE:
-        profile["rare"] = rare
-    return profile
+    return {"kind": "categorical", "values": shares, "other": round(other / total, 4)}
 
 
 def profile_slot(name: str, values: pd.Series, pids: pd.Series, min_cell: int) -> dict[str, Any]:
@@ -480,8 +469,13 @@ def profile_group(frame: pd.DataFrame, n_study_participants: int, min_cell: int,
 
 
 def profile_entity(
-    frame: pd.DataFrame, n_study_participants: int, min_cell: int, round_to: int, group_by: str | None = None
-) -> dict[str, Any]:
+    frame: pd.DataFrame,
+    n_study_participants: int,
+    min_cell: int,
+    round_to: int,
+    group_by: str | None = None,
+    hidden: list[int] | None = None,
+) -> dict[str, Any] | None:
     """
     Profile an entity, grouped by its concept slot when it has one.
 
@@ -491,10 +485,12 @@ def profile_entity(
         n_study_participants: Participants in the whole study.
         min_cell: Fewest participants a reported group or value may have.
         round_to: Counts are rounded to the nearest multiple of this.
+        hidden: When given, the number of groups left out is appended to it. This
+            never goes in the profile; it is for a report that stays with the data.
 
     Returns:
-        Rounded entity counts, the slot records were grouped on, a profile per group,
-        and how many groups were too small to report.
+        Rounded entity counts, the slot records were grouped on and a profile per
+        group large enough to report; ``None`` when the entity itself is too small.
 
     """
     n_participants = frame[PID].nunique()
@@ -502,46 +498,27 @@ def profile_entity(
         "n_records": _round_count(len(frame), round_to),
         "n_participants": _round_count(n_participants, round_to),
         "group_by": group_by,
-        "groups_suppressed": 0,
         "groups": {},
     }
     if n_participants < min_cell:
-        # Too small to describe, but not dropped: say it exists and which slots it has.
-        present = [c for c in frame.columns if c not in INTERNAL and not frame[c].map(_is_missing).all()]
-        profile.update(
-            {"n_records": None, "n_participants": BELOW_MIN_CELL, "suppressed": True, "slots_present": present}
-        )
-        return profile
+        return None
 
     if profile["group_by"] is None:
         profile["groups"][ALL_RECORDS] = profile_group(frame, n_study_participants, min_cell, round_to)
         return profile
 
     keys = frame[profile["group_by"]].map(lambda v: MISSING_GROUP if _is_missing(v) else str(v))
-    rare_keys, rare_frames = [], []
+    left_out = 0
     for key, group in frame.groupby(keys, sort=True):
-        if group[PID].nunique() < min_cell:
-            profile["groups_suppressed"] += 1
-            if _is_coded(key):
-                rare_keys.append(key)
-                rare_frames.append(group)
-            continue
-        profile["groups"][key] = profile_group(
-            group.drop(columns=profile["group_by"]), n_study_participants, min_cell, round_to
-        )
-
-    # Groups too small to describe on their own are named, and described together
-    # when together they are large enough, so they can be represented rather than lost.
-    if rare_keys:
-        pooled = pd.concat(rare_frames).drop(columns=profile["group_by"])
-        profile["rare_groups"] = {
-            "keys": rare_keys,
-            "pooled": (
-                profile_group(pooled, n_study_participants, min_cell, round_to)
-                if pooled[PID].nunique() >= min_cell
-                else None
-            ),
-        }
+        # A group too small to describe is left out without trace.
+        if group[PID].nunique() >= min_cell:
+            profile["groups"][key] = profile_group(
+                group.drop(columns=profile["group_by"]), n_study_participants, min_cell, round_to
+            )
+        else:
+            left_out += 1
+    if hidden is not None:
+        hidden.append(left_out)
     return profile
 
 
@@ -549,10 +526,11 @@ def build_profile(
     mapped_dirs: list[Path],
     study: str,
     fmt: str | None = None,
-    min_cell: int = 10,
+    min_cell: int = DEFAULT_MIN_CELL,
     round_to: int = 10,
     prefix: str = "",
     postfix: str = "",
+    hidden: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """
     Profile every entity found in the mapped output.
@@ -565,11 +543,18 @@ def build_profile(
         round_to: Counts are rounded to the nearest multiple of this.
         prefix: Filename prefix before the entity name, if any.
         postfix: Filename postfix after the entity name, if any.
+        hidden: When given, filled with the number of groups left out of each
+            entity. Not part of the profile, and not to leave with it.
 
     Returns:
         The profile document.
 
+    Raises:
+        ValueError: If ``min_cell`` is below :data:`LOWEST_MIN_CELL`.
+
     """
+    if min_cell < LOWEST_MIN_CELL:
+        raise ValueError(f"min_cell cannot be below {LOWEST_MIN_CELL}; got {min_cell}")
     fmt, files = find_entity_files(mapped_dirs, fmt, prefix, postfix)
     frames: dict[str, pd.DataFrame] = {}
     for entity, paths in files.items():
@@ -586,6 +571,14 @@ def build_profile(
         counted[PID].nunique() if counted is not None else max((f[PID].nunique() for f in frames.values()), default=0)
     )
 
+    profiles = {}
+    for entity, frame in sorted(frames.items()):
+        left_out: list[int] = []
+        profiles[entity] = profile_entity(
+            join_visits(frame, visits), n_study_participants, min_cell, round_to, group_slot(entity, frame), left_out
+        )
+        if hidden is not None and profiles[entity] is not None:
+            hidden[entity] = sum(left_out)
     return {
         "profile_version": PROFILE_VERSION,
         "study": study,
@@ -593,12 +586,7 @@ def build_profile(
         "source_format": fmt,
         "disclosure": {"min_cell": min_cell, "round_to": round_to},
         "n_participants": _round_count(n_study_participants, round_to),
-        "entities": {
-            entity: profile_entity(
-                join_visits(frame, visits), n_study_participants, min_cell, round_to, group_slot(entity, frame)
-            )
-            for entity, frame in sorted(frames.items())
-        },
+        "entities": {entity: profile for entity, profile in profiles.items() if profile is not None},
     }
 
 
@@ -616,12 +604,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--format", choices=FORMATS, help="Mapped output format (default: detect)")
     parser.add_argument("--prefix", default="", help="Mapped output filename prefix")
     parser.add_argument("--postfix", default="", help="Mapped output filename postfix")
-    parser.add_argument("--min-cell", type=int, default=10, help="Fewest participants behind any reported value")
+    parser.add_argument(
+        "--min-cell",
+        type=int,
+        default=DEFAULT_MIN_CELL,
+        help=f"Fewest participants behind anything reported (default {DEFAULT_MIN_CELL}, lowest {LOWEST_MIN_CELL})",
+    )
     parser.add_argument("--round-to", type=int, default=10, help="Round counts to the nearest multiple of this")
+    parser.add_argument(
+        "--show-hidden",
+        action="store_true",
+        help="Print how many groups were too small to report. For judging the threshold where the data is held; "
+        "the counts are not in the profile and should not leave with it.",
+    )
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    if args.min_cell < LOWEST_MIN_CELL:
+        parser.error(f"--min-cell cannot be below {LOWEST_MIN_CELL}")
 
+    hidden: dict[str, int] = {}
     profile = build_profile(
-        args.mapped_dir, args.study, args.format, args.min_cell, args.round_to, args.prefix, args.postfix
+        args.mapped_dir, args.study, args.format, args.min_cell, args.round_to, args.prefix, args.postfix, hidden
     )
     if not profile["entities"]:
         print(f"No mapped entity files found in: {', '.join(str(d) for d in args.mapped_dir)}", file=sys.stderr)
@@ -631,7 +633,8 @@ def main(argv: list[str] | None = None) -> int:
     args.output.write_text(json.dumps(profile, indent=2) + "\n")
 
     for entity, entry in profile["entities"].items():
-        print(f"  {entity:<40} {len(entry['groups']):>5} groups  {entry['groups_suppressed']:>5} suppressed")
+        note = f"  {hidden.get(entity, 0):>5} too small to report" if args.show_hidden else ""
+        print(f"  {entity:<40} {len(entry['groups']):>5} groups{note}")
     print(f"Profile written to {args.output}")
     return 0
 
