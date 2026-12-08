@@ -140,10 +140,17 @@ class SchemaDrawer:
             return None
         return [value] if slot.multivalued else value
 
-    def record(self, class_name, participant, visit_id, record_id, depth=0):
-        """Draw one record of a class: every required slot, and optional ones at the configured rate."""
+    def record(self, class_name, participant, visit_id, record_id, depth=0, given=None):
+        """
+        Draw one record of a class: every required slot, and optional ones at the configured rate.
+
+        Slots in `given` take the value supplied and are not drawn.
+        """
         record = {}
         for slot in self.view.class_induced_slots(class_name):
+            if given and slot.name in given:
+                record[slot.name] = given[slot.name]
+                continue
             optional = not (slot.required or slot.identifier)
             configured = f"{class_name}.{slot.name}" in self.values
             if optional and not configured and self.rng.random() >= self.fill:

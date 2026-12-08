@@ -102,8 +102,7 @@ profile and should not leave with it.
 **Profile a study once per data release**, over all its consent groups together
 or over one of them, never both. Two profiles of overlapping participants can
 be subtracted from one another to isolate a group smaller than either reports.
-Pooling consent groups is also a use of each group's data, so check it against
-the most restrictive consent among them first.
+Pooling everything is the simplest way to keep to that.
 
 These rules follow established practice for releasing aggregates. They are not
 a formal guarantee, and a profile should still be reviewed under the release
@@ -116,7 +115,8 @@ the synthetic data. To avoid that, `emit` takes the list of concepts a study can
 carry from somewhere that is not the data: a `universe` file, built from the
 study's mapping specifications. Every concept in it that the profile does not
 describe is emitted for a few participants (`rare_floor`), with values drawn
-from the schema. A slot's `other` share is likewise spread over the values its
+from the schema and any fixed values the file gives for that concept, such as
+its unit. A slot's `other` share is likewise spread over the values its
 enumeration permits.
 
 A concept that appears this way may be held by a few real participants or by

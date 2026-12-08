@@ -55,8 +55,11 @@ DEFAULTS = {
     "profiles": "profiles",
     # How strongly one participant's repeated values of the same thing agree.
     "rho": 0.7,
-    # Concepts each class can carry, as {Class: [concept, ...]}, from a public
-    # source such as the study's mapping specifications. A profile says nothing
+    # Concepts each class can carry, from a public source such as the study's
+    # mapping specifications: {Class: [concept, ...]}, or {Class: {concept:
+    # {slot: value}}} to also give slots the fixed values the study maps for
+    # that concept (a unit, a method). A list of values means any one of them,
+    # and a nested slot is written parent__child. A profile says nothing
     # about a concept too few participants have, so every concept listed here
     # that the profile does not describe is emitted anyway, for `rare_floor`
     # participants. Its presence then says only that the study maps it.
@@ -436,8 +439,10 @@ class StudyEmitter:
         does not say, and what is emitted here is the same either way. Records
         are drawn from the schema when there is one. Without it they borrow the
         shape of the class's most common concept, which keeps them plausible
-        but gives a rare measurement the values of a different one.
+        but gives a rare measurement the values of a different one. Either way,
+        slots the list gives fixed values for are set from it.
         """
+        fixed = keys if isinstance(keys, dict) else {}
         floor = self.config["rare_floor"]
         profile = self.entities.get(entity, {"groups": {}, "group_by": None})
         missing = [str(k) for k in keys if str(k) not in profile["groups"] and str(k) not in self.excluded_concepts]
@@ -453,16 +458,23 @@ class StudyEmitter:
         out = self.records.setdefault(entity, [])
         for key in missing:
             members = self.rng.sample(participants, min(floor, len(participants)))
+            values = fixed.get(key) or fixed.get(coerce(key)) or {}
+            start = len(out)
             if borrowed:
                 self.emit_group(entity, group_by, key, borrowed, members)
-                continue
-            for participant in members:
+            for participant in [] if borrowed else members:
                 self.counter += 1
                 visits = list(participant.visits.values())
                 visit_id = self.rng.choice(visits) if visits else None
-                record = self.drawer.record(entity, participant, visit_id, new_id(self.slug, entity, self.counter))
-                record[group_by] = key
-                out.append(record)
+                given = {group_by: key, **{name: None for name in values if SEP not in name}}
+                record = self.drawer.record(
+                    entity, participant, visit_id, new_id(self.slug, entity, self.counter), given=given
+                )
+                out.append({name: value for name, value in record.items() if value is not None})
+            for record in out[start:]:
+                for name, value in values.items():
+                    if f"{entity}.{name}" not in self.excluded_slots:
+                        set_path(record, name, self.rng.choice(value) if isinstance(value, list) else value)
         self.floor_filled[entity] = sorted(missing)
         if borrowed:
             self.skipped.append(f"{entity}: {len(missing)} concepts drawn with the shape of the most common one")
@@ -502,7 +514,9 @@ class StudyEmitter:
 
         allowed = self.config["entities"]
         for entity, keys in self.universe.items():
-            if allowed is None or entity in allowed:
+            if "." in entity:
+                self.skipped.append(f"{entity}: nested, so concepts the profile does not describe are not added")
+            elif allowed is None or entity in allowed:
                 self.fill_floor(entity, keys, participants)
 
         # Classes asked for by name that nothing else describes come from the schema.

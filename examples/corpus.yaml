@@ -11,8 +11,9 @@ profiles: profiles
 # (0 = unrelated, 1 = identical standing every time).
 rho: 0.7
 
-# Concepts each class can carry, as {Class: [concept, ...]}, relative to this
-# file. Build it from a public source such as the study's mapping
+# Concepts each class can carry, relative to this file: {Class: [concept, ...]},
+# or {Class: {concept: {slot: value}}} to also give the fixed values the study
+# maps for a concept, such as a unit. Build it from a public source such as the study's mapping
 # specifications, never from the data. A profile leaves out any concept too few
 # participants have, so every concept listed here that the profile does not
 # describe is emitted anyway, for `rare_floor` participants. A study may set

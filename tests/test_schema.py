@@ -152,6 +152,21 @@ def test_concepts_the_study_can_carry_are_drawn_from_the_schema(profile_dir, sch
     assert validate(schema, records)["Procedure"]["failed"] == 0
 
 
+def test_fixed_values_from_the_list_are_set_on_floor_filled_records(profile_dir, schema):
+    """What the study maps for a concept (a unit, a status) is used, nested slots included."""
+    universe = {
+        "Procedure": {"OMOP:1": {"procedure_status": "PRESENT", "quantity__detail": ["a", "b"]}, "OMOP:2": None},
+        "Visit.things": ["x"],
+    }
+    records, notes, _ = emit(profile_dir, schema, universe=universe, rare_floor=5)
+    first = [r for r in records["Procedure"] if r["procedure_concept"] == "OMOP:1"]
+    assert len(first) == 5
+    assert {r["procedure_status"] for r in first} == {"PRESENT"}
+    assert {r["quantity"]["detail"] for r in first} <= {"a", "b"}
+    assert all(r["quantity"]["unit"] == "mg" for r in first)
+    assert any(note.startswith("Visit.things: nested") for note in notes)
+
+
 def test_hidden_share_is_spread_over_the_values_the_schema_permits(profile_dir, schema):
     """A slot's `other` share is drawn from the enumeration, since the profile names nothing in it."""
     profile = json.loads((profile_dir / "study.json").read_text())
