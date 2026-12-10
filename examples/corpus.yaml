@@ -23,6 +23,10 @@ rho: 0.7
 # Participants given each such concept. Set to 0 to leave those concepts out.
 rare_floor: 1
 
+# Formats to write each class in. Add parquet (needs the `parquet` extra) for
+# Parquet files with nested slots kept as typed columns.
+formats: [jsonl, tsv]
+
 # Classes to emit. Participant, Person and Visit are what the others refer to.
 # Remove this key to emit every class the profiles describe.
 entities:

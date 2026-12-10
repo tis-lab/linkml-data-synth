@@ -9,6 +9,8 @@ set whose two readings must stay together.
 import copy
 import json
 
+import duckdb
+
 from linkml_data_synth.compare import compare
 from linkml_data_synth.emit import (
     DEFAULTS,
@@ -346,9 +348,16 @@ def test_study_is_written_as_dm_bip_writes_mapped_output(tmp_path):
             {"id": "c2", "name": 'said "x"\there', "quantity": {"unit": "g"}},
         ]
     }
-    write_study(tmp_path, "study_one", records)
+    write_study(tmp_path, "study_one", records, formats=["jsonl", "tsv", "parquet"])
     mapped = tmp_path / "study_one" / "mapped-data"
-    assert sorted(path.name for path in mapped.iterdir()) == ["SYNTH-Condition.jsonl", "SYNTH-Condition.tsv"]
+    assert sorted(path.name for path in mapped.iterdir()) == [
+        "SYNTH-Condition.jsonl",
+        "SYNTH-Condition.parquet",
+        "SYNTH-Condition.tsv",
+    ]
+    # Parquet keeps nesting as typed columns, as linkml-map's does.
+    table = duckdb.read_parquet(str(mapped / "SYNTH-Condition.parquet")).project("id, quantity.unit AS unit, codes")
+    assert table.fetchall() == [("c1", "mg", ["a", "b"]), ("c2", "g", None)]
     lines = (mapped / "SYNTH-Condition.jsonl").read_text().splitlines()
     assert json.loads(lines[0]) == {"id": "c1", "quantity": {"unit": "mg", "value": 1.5}, "codes": ["a", "b"]}
     assert (mapped / "SYNTH-Condition.tsv").read_text().splitlines() == [

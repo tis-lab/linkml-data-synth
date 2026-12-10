@@ -76,6 +76,8 @@ DEFAULTS = {
     # (`records_per_participant`, otherwise one). `visits` gives the share of a
     # concept's records at each visit, by name: {EXAM 1: 0.6, EXAM 2: 0.4}.
     "universe": None,
+    # Formats to write each class in. `parquet` needs the parquet extra.
+    "formats": ["jsonl", "tsv"],
     # Participants given each such concept; zero leaves them out.
     "rare_floor": 1,
     "entities": None,
@@ -711,6 +713,30 @@ def write_tsv(path, rows):
             fh.write("\t".join(tsv_cell(row.get(name)) for name in headers) + "\n")
 
 
+def write_parquet(path, jsonl):
+    """
+    Write a class's records as Parquet, from the JSONL already written.
+
+    DuckDB reads the JSONL and infers a column type per slot, with nested
+    objects as structs, which is how linkml-map builds its Parquet output.
+    """
+    try:
+        import duckdb
+    except ImportError as error:
+        raise SystemExit('writing Parquet needs the parquet extra: pip install "linkml-data-synth[parquet]"') from error
+
+    def quoted(name):
+        return "'" + str(name).replace("'", "''") + "'"
+
+    connection = duckdb.connect()
+    try:
+        connection.execute(
+            f"COPY (SELECT * FROM read_json_auto({quoted(jsonl)})) TO {quoted(path)} (FORMAT PARQUET)"  # noqa: S608
+        )
+    finally:
+        connection.close()
+
+
 def replace_text(value, replacements):
     """
     Rewrite strings throughout a record, so a synthetic study does not carry a real one's name.
@@ -770,11 +796,11 @@ def emit_study(study, config, view=None):
     return records, emitter.skipped, provenance
 
 
-def write_study(out_dir, slug, records, provenance=None):
+def write_study(out_dir, slug, records, provenance=None, formats=("jsonl", "tsv")):
     """
-    Write each top-level entity as JSONL and as TSV, laid out as dm-bip lays out mapped output.
+    Write each top-level entity in the formats asked for, laid out as dm-bip lays out mapped output.
 
-    A study's records go in `mapped-data/`, one pair of files per class, named
+    A study's records go in `mapped-data/`, one file per class and format, named
     for the class with the prefix that marks them synthetic: dm-bip's own
     naming with a mapping prefix set. Records are written the way linkml-map
     writes them, so anything that reads real mapped output reads these. Beside
@@ -787,10 +813,19 @@ def write_study(out_dir, slug, records, provenance=None):
     (out_dir / slug / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
     for entity, rows in records.items():
         rows = [strip_nulls(row) for row in rows]
-        with open(mapped / f"{FILE_PREFIX}-{entity}.jsonl", "w") as fh:
-            for row in rows:
-                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-        write_tsv(mapped / f"{FILE_PREFIX}-{entity}.tsv", rows)
+        base = mapped / f"{FILE_PREFIX}-{entity}"
+        # Parquet is built from the JSONL, which is removed again if it was not asked for.
+        jsonl = base.with_name(base.name + ".jsonl")
+        if "jsonl" in formats or "parquet" in formats:
+            with open(jsonl, "w") as fh:
+                for row in rows:
+                    fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        if "tsv" in formats:
+            write_tsv(base.with_name(base.name + ".tsv"), rows)
+        if "parquet" in formats and rows:
+            write_parquet(base.with_name(base.name + ".parquet"), jsonl)
+        if "jsonl" not in formats and jsonl.exists():
+            jsonl.unlink()
 
 
 def main(argv=None):
@@ -810,7 +845,7 @@ def main(argv=None):
     view = load_view(config["schema"]) if config["schema"] else None
     for study in config["studies"]:
         records, skipped, provenance = emit_study(study, config, view)
-        write_study(args.out, study["slug"], records, provenance)
+        write_study(args.out, study["slug"], records, provenance, config["formats"])
         print(study["slug"])
         for entity, rows in sorted(records.items()):
             mark = "  (from the schema)" if entity in provenance["from_schema"] else ""

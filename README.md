@@ -51,7 +51,8 @@ than one of them, with the same id and participant, is counted once: dbGaP
 repeats a study's subject table in every consent group. `emit` writes each
 class as `SYNTH-<Class>.jsonl` and `SYNTH-<Class>.tsv` under `mapped-data/`,
 the layout and formats dm-bip gives mapped output, with a prefix that marks the
-files synthetic. See [`examples/corpus.yaml`](examples/corpus.yaml) for the configuration:
+files synthetic. Add `parquet` to `formats` in the configuration, with the
+`parquet` extra installed, to write Parquet as well. See [`examples/corpus.yaml`](examples/corpus.yaml) for the configuration:
 how many studies and participants, and which classes, slots and concepts to
 leave out.
 
