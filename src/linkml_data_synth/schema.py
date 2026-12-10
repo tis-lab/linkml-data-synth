@@ -21,7 +21,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from linkml_data_synth.profile import GROUP_SLOTS, find_entity_files, load_records
+from linkml_data_synth.profile import ENTITY_GROUP_SLOTS, GROUP_SLOTS, find_entity_files, load_records
 
 MISSING_EXTRA = 'reading a schema needs the schema extra: pip install "linkml-data-synth[schema]"'
 
@@ -75,7 +75,25 @@ class SchemaDrawer:
     def concept_slot(self, class_name):
         """Name the slot that says what a record of a class is about, or None."""
         names = {slot.name for slot in self.view.class_induced_slots(class_name)}
-        return next((name for name in GROUP_SLOTS if name in names), None)
+        candidates = (ENTITY_GROUP_SLOTS.get(class_name), *GROUP_SLOTS)
+        return next((name for name in candidates if name in names), None)
+
+    def permissible(self, enum_name):
+        """
+        List the values an enumeration names, with those it inherits or includes.
+
+        An enumeration defined by a query instead of a list names none, and is
+        treated as open.
+        """
+        enum = self.view.get_enum(enum_name)
+        values = list(enum.permissible_values)
+        for parent in enum.inherits:
+            values += self.permissible(parent)
+        for expression in enum.include:
+            values += list(expression.permissible_values)
+            for parent in expression.inherits:
+                values += self.permissible(parent)
+        return list(dict.fromkeys(values))
 
     def unnamed(self, class_name, slot_name, profile):
         """
@@ -90,7 +108,23 @@ class SchemaDrawer:
         if slot is None or slot.range not in self.view.all_enums():
             return ()
         named = profile.get("values", {})
-        return [value for value in self.view.get_enum(slot.range).permissible_values if value not in named]
+        return [value for value in self.permissible(slot.range) if value not in named]
+
+    def fit(self, class_name, slot_name, value):
+        """
+        Shape a value given from outside the schema to the slot it is for.
+
+        Returns the value, in a list when the slot holds several, or None when
+        the slot's enumeration does not permit it.
+        """
+        slot = self.slot(class_name, slot_name) if self.has_class(class_name) else None
+        if slot is None:
+            return value
+        if slot.range in self.view.all_enums() and isinstance(value, str):
+            permitted = self.permissible(slot.range)
+            if permitted and value not in permitted:
+                return None
+        return [value] if slot.multivalued and not isinstance(value, list) else value
 
     def scalar(self, class_name, slot):
         """Draw one value for a slot that holds neither an identifier nor another record."""
@@ -98,7 +132,7 @@ class SchemaDrawer:
         if isinstance(given, list):
             return self.rng.choice(given)
         if slot.range in self.view.all_enums():
-            permitted = list(self.view.get_enum(slot.range).permissible_values)
+            permitted = self.permissible(slot.range)
             return self.rng.choice(permitted) if permitted else None
 
         base = base_type(self.view, slot.range)
@@ -118,6 +152,9 @@ class SchemaDrawer:
         """Draw a slot's value, or None when the schema gives nothing to draw it from."""
         if slot.identifier:
             return record_id
+        given = self.values.get(f"{class_name}.{slot.name}")
+        if isinstance(given, list):
+            return self.rng.choice(given)
         if slot.range in self.view.all_classes():
             if self.view.get_identifier_slot(slot.range) and not (slot.inlined or slot.inlined_as_list):
                 if slot.range == "Visit":
@@ -214,8 +251,13 @@ def main(argv=None):
     parser.add_argument("--show", type=int, default=5, help="kinds of problem to print per class")
     args = parser.parse_args(argv)
 
-    fmt, files = find_entity_files(args.mapped_dir, None, args.prefix, args.postfix)
-    if fmt == "tsv":
+    # A TSV is flattened and cannot be validated, so another format is read when there is one.
+    files = {}
+    for fmt in ("jsonl", "yaml", "yml", "json"):
+        _, files = find_entity_files(args.mapped_dir, fmt, args.prefix, args.postfix)
+        if files:
+            break
+    if not files and find_entity_files(args.mapped_dir, "tsv", args.prefix, args.postfix)[1]:
         parser.error("TSV output is flattened and cannot be validated; use YAML, JSON or JSONL")
     if not files:
         print("no records found", file=sys.stderr)

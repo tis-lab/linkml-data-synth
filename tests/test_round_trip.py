@@ -13,7 +13,7 @@ import yaml
 
 from linkml_data_synth import cli
 from linkml_data_synth.compare import compare
-from linkml_data_synth.emit import FILE_POSTFIX, FILE_PREFIX, replace_text
+from linkml_data_synth.emit import FILE_PREFIX, replace_text
 from linkml_data_synth.profile import build_profile
 
 PEOPLE = 300
@@ -120,12 +120,12 @@ def test_synthetic_study_matches_the_profile_it_was_drawn_from(tmp_path):
     assert cli.main(["emit", "--config", str(config), "--out", str(out)]) == 0
 
     mapped = out / "synthetic" / "mapped-data"
-    emitted = mapped / f"{FILE_PREFIX}-Condition-{FILE_POSTFIX}.jsonl"
-    text = emitted.read_text() + (mapped / f"{FILE_PREFIX}-Participant-{FILE_POSTFIX}.jsonl").read_text()
+    emitted = mapped / f"{FILE_PREFIX}-Condition.jsonl"
+    text = emitted.read_text() + (mapped / f"{FILE_PREFIX}-Participant.jsonl").read_text()
     assert "REAL" not in text and "Real Study" not in text
     assert "MONDO:0000001" in text, "a concept the study can carry is represented anyway"
 
-    synthetic = build_profile([mapped], "synthetic", prefix=FILE_PREFIX, postfix=FILE_POSTFIX)
+    synthetic = build_profile([mapped], "synthetic", prefix=FILE_PREFIX)
     renamed = replace_text((profiles / "rs.json").read_text(), {"RS": "EX", "Real Study (RS)": "Example"})
     reference = json.loads(renamed)
     checked, differences, _ = compare(reference, synthetic)
