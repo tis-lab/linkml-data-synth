@@ -225,7 +225,7 @@ def test_study_with_no_profile_is_drawn_from_the_schema_and_the_list_of_concepts
             "OMOP:1": {
                 "participant_fraction": 0.8,
                 "records_per_participant": 2,
-                "procedure_status": "PRESENT",
+                "procedure_status": {"shares": {"PRESENT": 0.9, "ABSENT": 0.1, "ONGOING": 5}},
                 "age_at_procedure": {"mean": 60, "sd": 10, "min": 40, "max": 80},
                 "score": {"min": 2, "max": 3},
             },
@@ -246,7 +246,9 @@ def test_study_with_no_profile_is_drawn_from_the_schema_and_the_list_of_concepts
     assert 1.8 < len(first) / len({r["associated_participant"] for r in first}) < 2.2
     assert all(r["associated_participant"] in people for r in first)
     assert {r["associated_visit"] for r in first if "associated_visit" in r} <= set(visits)
-    assert {r["procedure_status"] for r in first} == {"PRESENT"}
+    # Shares are followed, and a value the schema does not permit is never drawn.
+    assert {r["procedure_status"] for r in first} == {"PRESENT", "ABSENT"}
+    assert 0.85 < sum(r["procedure_status"] == "PRESENT" for r in first) / len(first) < 0.95
     ages = [r["age_at_procedure"] for r in first]
     assert all(isinstance(a, int) and 40 <= a <= 80 for a in ages) and 57 < sum(ages) / len(ages) < 63
     assert {r["score"] for r in first} == {2, 3}

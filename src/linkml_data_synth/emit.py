@@ -68,7 +68,8 @@ DEFAULTS = {
     # participants. Its presence then says only that the study maps it.
     #
     # A slot may also be given {mean, sd, min, max} to draw a number from: a
-    # plausible range for that concept, from public knowledge. A study with no
+    # plausible range for that concept, from public knowledge; or {shares:
+    # {value: share}} when some of its values are more common than others. A study with no
     # profile is drawn from this list and the schema alone, and there a concept
     # may say what share of participants have it (`participant_fraction`,
     # otherwise `schema_fraction`) and how many records each
@@ -528,7 +529,10 @@ class StudyEmitter:
                 for name, value in values.items():
                     if f"{entity}.{name}" in self.excluded_slots:
                         continue
-                    if isinstance(value, dict):
+                    if isinstance(value, dict) and "shares" in value:
+                        shares = value["shares"]
+                        value = self.rng.choices(list(shares), weights=list(shares.values()))[0]
+                    elif isinstance(value, dict):
                         standing = owner.latent.setdefault((entity, key, name), self.rng.gauss(0, 1)) if owner else None
                         value = draw_prior(self.rng, value, standing, self.config["rho"])
                         if value is None:
@@ -553,6 +557,14 @@ class StudyEmitter:
         """
         kept = {}
         for name, value in values.items():
+            if SEP not in name and isinstance(value, dict) and "shares" in value:
+                fitting = {v: s for v, s in value["shares"].items() if self.drawer.fit(entity, name, v) is not None}
+                for option in value["shares"]:
+                    if option not in fitting:
+                        unfit.add(f"{entity}.{name}: {option} is listed for it, but the schema does not permit it")
+                if fitting:
+                    kept[name] = {"shares": fitting}
+                continue
             if SEP in name or isinstance(value, dict):
                 kept[name] = value
                 continue

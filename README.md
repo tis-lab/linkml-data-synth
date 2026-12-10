@@ -110,13 +110,17 @@ MeasurementObservation:
     records_per_participant: 2
     value_quantity__unit: cm
     value_quantity__value_decimal: {mean: 168, sd: 10, min: 120, max: 210}
+Condition:
+  MONDO:0005148:
+    condition_status: {shares: {ABSENT: 0.85, PRESENT: 0.15}}
 Visit:
   EXAM 1:
   EXAM 2: {participant_fraction: 0.8}
 ```
 
 A number is drawn around the mean and kept within the bounds, or evenly between
-the bounds when there is no mean. A concept that does not say how common it is
+the bounds when there is no mean. A list of values is drawn from evenly, and
+`shares` says when some are more common. A concept that does not say how common it is
 goes to `schema_fraction` of participants, with one record each. A listed value
 that the schema's enumeration does not permit is left for the schema to draw,
 and named in the output.
