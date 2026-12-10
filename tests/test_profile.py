@@ -274,3 +274,29 @@ def test_hidden_groups_are_counted_only_on_request(mapped_dir, tmp_path_factory,
     main([*arguments, "--show-hidden"])
     assert "Condition                                    1 groups      1 too small to report" in capsys.readouterr().out
     assert "too small" not in out.read_text() and "hidden" not in out.read_text()
+
+
+def test_record_repeated_across_directories_is_counted_once(mapped_dir, tmp_path_factory, capsys):
+    """dbGaP repeats the subject table in every consent group; conditions it splits."""
+    other = tmp_path_factory.mktemp("second-consent-group")
+    (other / "Participant.yaml").write_text((mapped_dir / "Participant.yaml").read_text())
+    people = [f"q{i:02d}" for i in range(40)]
+    # Ids that are only unique within a file must not hide another participant's record.
+    write_yaml(
+        other / "Condition.yaml",
+        [
+            {"id": f"c-p{i:02d}", "associated_participant": p, "condition_concept": "MONDO:0005148"}
+            for i, p in enumerate(people)
+        ],
+    )
+
+    repeated = []
+    profile = build_profile([mapped_dir, other], "TEST", min_cell=MIN_CELL, repeated=repeated)
+    participant = profile["entities"]["Participant"]["groups"][ALL_RECORDS]
+    assert (participant["n_participants"], participant["n_records"]) == (40, 40)
+    assert profile["entities"]["Condition"]["groups"]["MONDO:0005148"]["n_records"] == 80
+    assert repeated == ["Participant"]
+
+    out = tmp_path_factory.mktemp("out") / "profile.json"
+    assert main(["--mapped-dir", str(mapped_dir), str(other), "--study", "TEST", "--output", str(out)]) == 0
+    assert "counted once: Participant" in capsys.readouterr().out

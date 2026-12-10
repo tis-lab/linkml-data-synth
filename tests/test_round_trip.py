@@ -128,7 +128,7 @@ def test_synthetic_study_matches_the_profile_it_was_drawn_from(tmp_path):
     synthetic = build_profile([mapped], "synthetic", prefix=FILE_PREFIX, postfix=FILE_POSTFIX)
     renamed = replace_text((profiles / "rs.json").read_text(), {"RS": "EX", "Real Study (RS)": "Example"})
     reference = json.loads(renamed)
-    checked, differences = compare(reference, synthetic)
+    checked, differences, _ = compare(reference, synthetic)
     assert checked >= 8
     assert differences == []
 

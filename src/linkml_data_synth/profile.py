@@ -202,21 +202,26 @@ def load_records(path: Path) -> list[dict[str, Any]]:
     return [doc] if isinstance(doc, dict) else []
 
 
-def load_entity(paths: list[Path]) -> pd.DataFrame:
+def load_entity(paths: list[Path], repeated: list[int] | None = None) -> pd.DataFrame:
     """
     Read one entity's files into a single flat frame.
 
     Nested slots become ``parent__child`` columns, matching the TSV layout, so every
-    format is profiled through the same code. Lists are left as Python lists.
+    format is profiled through the same code. Lists are left as Python lists. A
+    record whose id and participant were already read from an earlier file is
+    counted once.
 
     Args:
         paths: Files for one entity, typically one per consent group.
+        repeated: When given, receives the number of records dropped from each file
+            because an earlier file had them.
 
     Returns:
         A frame with one row per record.
 
     """
     frames = []
+    seen: set[str] = set()
     for path in paths:
         if path.suffix == ".tsv":
             frame = pd.read_csv(path, sep="\t", dtype=str)
@@ -225,6 +230,22 @@ def load_entity(paths: list[Path]) -> pd.DataFrame:
                     frame[column] = frame[column].map(_parse_cell)
         else:
             frame = pd.json_normalize(load_records(path), sep=SEP)
+        # A record already read from another directory is the same record. dbGaP
+        # repeats a study's whole subject table in every consent group, so pooling
+        # the groups would otherwise count each participant once per group.
+        if "id" in frame.columns:
+            known = frame["id"].notna()
+            # Matched with the participant too, so ids that are only unique within
+            # one file do not make different people's records look the same.
+            keys = frame["id"].astype(str)
+            if "associated_participant" in frame.columns:
+                keys = keys + "\t" + frame["associated_participant"].astype(str)
+            repeat = known & keys.isin(seen)
+            seen.update(keys[known])
+            if repeat.any():
+                frame = frame[~repeat]
+                if repeated is not None:
+                    repeated.append(int(repeat.sum()))
         frames.append(frame)
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
@@ -531,6 +552,7 @@ def build_profile(
     prefix: str = "",
     postfix: str = "",
     hidden: dict[str, int] | None = None,
+    repeated: list[str] | None = None,
 ) -> dict[str, Any]:
     """
     Profile every entity found in the mapped output.
@@ -545,6 +567,8 @@ def build_profile(
         postfix: Filename postfix after the entity name, if any.
         hidden: When given, filled with the number of groups left out of each
             entity. Not part of the profile, and not to leave with it.
+        repeated: When given, filled with the entities that had the same record in
+            more than one directory. Each such record is counted once.
 
     Returns:
         The profile document.
@@ -558,7 +582,10 @@ def build_profile(
     fmt, files = find_entity_files(mapped_dirs, fmt, prefix, postfix)
     frames: dict[str, pd.DataFrame] = {}
     for entity, paths in files.items():
-        frame = add_participant_key(load_entity(paths))
+        dropped: list[int] = []
+        frame = add_participant_key(load_entity(paths, dropped))
+        if dropped and repeated is not None:
+            repeated.append(entity)
         if frame.empty:
             continue
         frame, children = split_children(entity, frame)
@@ -622,8 +649,17 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"--min-cell cannot be below {LOWEST_MIN_CELL}")
 
     hidden: dict[str, int] = {}
+    repeated: list[str] = []
     profile = build_profile(
-        args.mapped_dir, args.study, args.format, args.min_cell, args.round_to, args.prefix, args.postfix, hidden
+        args.mapped_dir,
+        args.study,
+        args.format,
+        args.min_cell,
+        args.round_to,
+        args.prefix,
+        args.postfix,
+        hidden,
+        repeated,
     )
     if not profile["entities"]:
         print(f"No mapped entity files found in: {', '.join(str(d) for d in args.mapped_dir)}", file=sys.stderr)
@@ -635,6 +671,8 @@ def main(argv: list[str] | None = None) -> int:
     for entity, entry in profile["entities"].items():
         note = f"  {hidden.get(entity, 0):>5} too small to report" if args.show_hidden else ""
         print(f"  {entity:<40} {len(entry['groups']):>5} groups{note}")
+    if repeated:
+        print(f"Records found in more than one directory were counted once: {', '.join(sorted(repeated))}")
     print(f"Profile written to {args.output}")
     return 0
 

@@ -235,7 +235,7 @@ def test_records_follow_visit_attendance():
 
 def test_compare_accepts_a_match_and_reports_a_drift():
     reference = {"entities": {"Condition": PROFILE["entities"]["Condition"]}}
-    assert compare(reference, copy.deepcopy(reference)) == (1, [])
+    assert compare(reference, copy.deepcopy(reference)) == (1, [], 0)
 
     drifted = copy.deepcopy(reference)
     drifted["entities"]["Condition"]["groups"]["MONDO:0005148"]["participant_fraction"] = 0.4
@@ -243,12 +243,38 @@ def test_compare_accepts_a_match_and_reports_a_drift():
         "PRESENT": 0.6,
         "ABSENT": 0.4,
     }
-    checked, differences = compare(reference, drifted)
+    checked, differences, _ = compare(reference, drifted)
     assert checked == 1
     assert len(differences) == 3
 
     del drifted["entities"]["Condition"]["groups"]["MONDO:0005148"]
     assert compare(reference, drifted)[1] == ["Condition [MONDO:0005148]: group missing"]
+
+
+def test_compare_allows_for_what_a_small_synthetic_profile_hides():
+    reference = {"entities": {"Condition": copy.deepcopy(PROFILE["entities"]["Condition"])}}
+    group = reference["entities"]["Condition"]["groups"]["MONDO:0005148"]
+    group["participant_fraction"] = 0.05
+    group["slots"]["condition_status"].update(values={"PRESENT": 0.2, "ABSENT": 0.8}, other=0.0)
+
+    # Too few synthetic participants have PRESENT for their profile to name it.
+    small = copy.deepcopy(reference)
+    small.update(n_participants=300, disclosure={"min_cell": 21})
+    status = small["entities"]["Condition"]["groups"]["MONDO:0005148"]["slots"]["condition_status"]
+    status.update(values={"ABSENT": 0.8}, other=0.2)
+    assert compare(reference, small) == (1, [], 0)
+
+    status.update(values={"ABSENT": 0.5}, other=0.5)
+    assert compare(reference, small)[1] == [
+        "Condition [MONDO:0005148] condition_status: share of ABSENT 0.8 vs 0.5",
+        "Condition [MONDO:0005148] condition_status: share of values the synthetic profile hides 0.2 vs 0.5",
+    ]
+
+    # 5% of 300 participants is 15, fewer than the synthetic profile reports.
+    del small["entities"]["Condition"]["groups"]["MONDO:0005148"]
+    assert compare(reference, small) == (0, [], 1)
+    small["n_participants"] = 3000
+    assert compare(reference, small) == (1, ["Condition [MONDO:0005148]: group missing"], 0)
 
 
 def test_skewed_measure_keeps_its_mean():
@@ -275,3 +301,30 @@ def test_flat_measure_near_zero_keeps_its_mean():
     drawn = [value_at((i + 0.5) / 20000) for i in range(20000)]
     assert abs(sum(drawn) / len(drawn) - 16500) < 300
     assert min(drawn) >= 0
+
+
+def test_compare_allows_for_chance_and_for_what_the_schema_fills_in():
+    slot = {"fill": 1.0, "kind": "categorical", "values": {"PRESENT": 0.5, "ABSENT": 0.1}, "other": 0.4}
+    group = {"participant_fraction": 0.074, "slots": {"condition_status": slot}}
+    reference = {"entities": {"Condition": {"groups": {"MONDO:0005148": group}}}}
+    small = copy.deepcopy(reference)
+    small.update(n_participants=300, disclosure={"min_cell": 21})
+    drawn = small["entities"]["Condition"]["groups"]["MONDO:0005148"]["slots"]
+
+    # The reference's `other` was spread over schema values, each too rare to name.
+    drawn["condition_status"] = {"fill": 1.0, "kind": "categorical", "values": {"PRESENT": 0.5}, "other": 0.5}
+    assert compare(reference, small) == (1, [], 0)
+    drawn["condition_status"].update(values={"PRESENT": 0.2}, other=0.8)
+    assert compare(reference, small)[1]
+
+    # A number with few values is categories in one profile and a number in the other.
+    group["slots"]["grade"] = {"fill": 1.0, "kind": "categorical", "values": {"1": 0.5, "2": 0.5}, "other": 0.0}
+    drawn["condition_status"].update(values={"PRESENT": 0.5}, other=0.5)
+    drawn["grade"] = {"fill": 1.0, "kind": "numeric", "mean": 1.5, "sd": 0.5}
+    assert compare(reference, small) == (1, [], 0)
+    drawn["grade"]["mean"] = 1.9
+    assert compare(reference, small)[1] == ["Condition [MONDO:0005148] grade: mean 1.5 vs 1.9 (sd 0.5)"]
+
+    # 22 participants expected: a draw could easily leave fewer than 21.
+    del small["entities"]["Condition"]["groups"]["MONDO:0005148"]
+    assert compare(reference, small) == (0, [], 1)

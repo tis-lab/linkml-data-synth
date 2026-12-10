@@ -46,10 +46,17 @@ linkml-data-synth compare mystudy_profile.json study_one_profile.json --config c
 
 `profile` reads TSV, JSONL, YAML or JSON files named for the class they hold
 (`Condition.tsv`), as [linkml-map](https://github.com/linkml/linkml-map) writes
-them, and accepts several directories to pool. `emit` writes one JSONL file per
-class. See [`examples/corpus.yaml`](examples/corpus.yaml) for the configuration:
+them, and accepts several directories to pool. A record that appears in more
+than one of them, with the same id and participant, is counted once: dbGaP
+repeats a study's subject table in every consent group. `emit` writes one JSONL
+file per class. See [`examples/corpus.yaml`](examples/corpus.yaml) for the configuration:
 how many studies and participants, and which classes, slots and concepts to
 leave out.
+
+The profile of a synthetic study hides small groups and values as any profile
+does, and a few hundred synthetic participants leave many of them small.
+`compare` does not count those as missing. It reports how many groups were too
+small to check; emit more participants to check more of them.
 
 ## Using the schema
 
