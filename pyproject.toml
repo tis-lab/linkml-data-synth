@@ -20,6 +20,7 @@ dependencies = [
 
 [project.optional-dependencies]
 schema = ["linkml>=1.9,<2"]
+parquet = ["duckdb>=1,<2"]
 
 [project.urls]
 Repository = "https://github.com/tis-lab/linkml-data-synth"
@@ -36,6 +37,7 @@ dev = [
     "codespell>=2.4.1",
     "pre-commit>=3.3.3",
     "linkml>=1.9,<2",
+    "duckdb>=1,<2",
 ]
 
 [tool.uv]

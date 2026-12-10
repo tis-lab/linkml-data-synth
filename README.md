@@ -40,7 +40,7 @@ linkml-data-synth emit --config corpus.yaml --out output/
 
 # Check the result
 linkml-data-synth profile --mapped-dir output/study_one/mapped-data --study study_one \
-    --prefix SYNTH --postfix=-data --output study_one_profile.json
+    --prefix SYNTH --output study_one_profile.json
 linkml-data-synth compare mystudy_profile.json study_one_profile.json --config corpus.yaml --study study_one
 ```
 
@@ -48,8 +48,11 @@ linkml-data-synth compare mystudy_profile.json study_one_profile.json --config c
 (`Condition.tsv`), as [linkml-map](https://github.com/linkml/linkml-map) writes
 them, and accepts several directories to pool. A record that appears in more
 than one of them, with the same id and participant, is counted once: dbGaP
-repeats a study's subject table in every consent group. `emit` writes one JSONL
-file per class. See [`examples/corpus.yaml`](examples/corpus.yaml) for the configuration:
+repeats a study's subject table in every consent group. `emit` writes each
+class as `SYNTH-<Class>.jsonl` and `SYNTH-<Class>.tsv` under `mapped-data/`,
+the layout and formats dm-bip gives mapped output, with a prefix that marks the
+files synthetic. Add `parquet` to `formats` in the configuration, with the
+`parquet` extra installed, to write Parquet as well. See [`examples/corpus.yaml`](examples/corpus.yaml) for the configuration:
 how many studies and participants, and which classes, slots and concepts to
 leave out.
 
@@ -66,7 +69,7 @@ A profile can only describe what the real data holds. With the `schema` extra
 ```bash
 # Check emitted records, or real mapped output, against the model
 linkml-data-synth validate --schema model.yaml --mapped-dir output/study_one/mapped-data \
-    --prefix SYNTH --postfix=-data
+    --prefix SYNTH
 
 # Draw classes and slots no profile describes
 linkml-data-synth emit --config corpus.yaml --schema model.yaml --out output/
@@ -85,6 +88,52 @@ A slot with nothing to draw from is left out, and named in the output if it is
 required. These values are valid for the model and say nothing about any real
 study, so `emit` marks them in its output and lists them in each study's
 `provenance.json`.
+
+## Without a profile
+
+A study that names no profile is drawn from the schema and the `universe` file
+alone, so nobody needs access to real data to produce valid records:
+
+```yaml
+schema: model.yaml
+studies:
+  - slug: study_one
+    universe: universe.yaml
+```
+
+The schema gives the structure, but it has no place to say that a height is
+around 168 cm and a glucose reading around 95 mg/dL: both sit in the same slot.
+That belongs to the concept, so the `universe` file carries it, written from
+public knowledge:
+
+```yaml
+MeasurementObservation:
+  OBA:VT0001253:
+    participant_fraction: 0.9
+    records_per_participant: 2
+    visits: {EXAM 1: 0.6, EXAM 2: 0.4}
+    value_quantity__unit: cm
+    value_quantity__value_decimal: {mean: 168, sd: 10, min: 120, max: 210}
+Condition:
+  MONDO:0005148:
+    condition_status: {shares: {ABSENT: 0.85, PRESENT: 0.15}}
+Visit:
+  EXAM 1:
+  EXAM 2: {participant_fraction: 0.8}
+```
+
+A number is drawn around the mean and kept within the bounds, or evenly between
+the bounds when there is no mean. A list of values is drawn from evenly, and
+`shares` says when some are more common. A concept that does not say how common it is
+goes to `schema_fraction` of participants, with one record each. `visits` gives
+the share of its records at each visit; without it a record sits at any of the
+participant's visits. A listed value
+that the schema's enumeration does not permit is left for the schema to draw,
+and named in the output.
+
+The same file fills in what a profile hides, so a study that has a profile uses
+these ranges for its rare concepts too. `provenance.json` records whether a
+profile was behind each study.
 
 ## Disclosure control
 

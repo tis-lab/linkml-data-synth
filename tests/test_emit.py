@@ -7,9 +7,19 @@ set whose two readings must stay together.
 """
 
 import copy
+import json
+
+import duckdb
 
 from linkml_data_synth.compare import compare
-from linkml_data_synth.emit import DEFAULTS, StudyEmitter, mean_count, quantile_function, replace_text
+from linkml_data_synth.emit import (
+    DEFAULTS,
+    StudyEmitter,
+    mean_count,
+    quantile_function,
+    replace_text,
+    write_study,  # noqa: I001
+)
 
 REFERENCE = {"fill": 1.0, "kind": "reference"}
 ONE_EACH = {"fill": 1.0, "kind": "categorical", "values": {"1": 1.0}, "other": 0.0}
@@ -328,3 +338,39 @@ def test_compare_allows_for_chance_and_for_what_the_schema_fills_in():
     # 22 participants expected: a draw could easily leave fewer than 21.
     del small["entities"]["Condition"]["groups"]["MONDO:0005148"]
     assert compare(reference, small) == (0, [], 1)
+
+
+def test_study_is_written_as_dm_bip_writes_mapped_output(tmp_path):
+    """Each class as JSONL and TSV under mapped-data/, flattened and escaped as linkml-map does it."""
+    records = {
+        "Condition": [
+            {"id": "c1", "note": None, "quantity": {"unit": "mg", "value": 1.5}, "codes": ["a", "b"]},
+            {"id": "c2", "name": 'said "x"\there', "quantity": {"unit": "g"}},
+        ]
+    }
+    write_study(tmp_path, "study_one", records, formats=["jsonl", "tsv", "parquet"])
+    mapped = tmp_path / "study_one" / "mapped-data"
+    assert sorted(path.name for path in mapped.iterdir()) == [
+        "SYNTH-Condition.jsonl",
+        "SYNTH-Condition.parquet",
+        "SYNTH-Condition.tsv",
+    ]
+    # Parquet keeps nesting as typed columns, as linkml-map's does.
+    table = duckdb.read_parquet(str(mapped / "SYNTH-Condition.parquet")).project("id, quantity.unit AS unit, codes")
+    assert table.fetchall() == [("c1", "mg", ["a", "b"]), ("c2", "g", None)]
+    lines = (mapped / "SYNTH-Condition.jsonl").read_text().splitlines()
+    assert json.loads(lines[0]) == {"id": "c1", "quantity": {"unit": "mg", "value": 1.5}, "codes": ["a", "b"]}
+    assert (mapped / "SYNTH-Condition.tsv").read_text().splitlines() == [
+        "id\tquantity__unit\tquantity__value\tcodes\tname",
+        'c1\tmg\t1.5\t["a", "b"]\t',
+        'c2\tg\t\t\t"said ""x""\there"',
+    ]
+
+
+def test_parquet_has_a_column_for_a_slot_first_filled_late_in_the_file(tmp_path):
+    records = {"Condition": [{"id": f"c{i}"} for i in range(25000)] + [{"id": "last", "note": "late"}]}
+    write_study(tmp_path, "study_one", records, formats=["parquet"])
+    mapped = tmp_path / "study_one" / "mapped-data"
+    assert [path.name for path in mapped.iterdir()] == ["SYNTH-Condition.parquet"]
+    table = duckdb.read_parquet(str(mapped / "SYNTH-Condition.parquet"))
+    assert table.filter("note IS NOT NULL").fetchall() == [("last", "late")]
