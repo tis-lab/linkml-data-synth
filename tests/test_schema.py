@@ -201,7 +201,7 @@ def test_validate_command_reports_invalid_records(profile_dir, schema, tmp_path,
     records, _, provenance = emit(profile_dir, schema, entities=["Participant", "Visit", "Condition", "Procedure"])
     write_study(tmp_path / "out", "study_one", records, provenance)
     mapped = tmp_path / "out" / "study_one" / "mapped-data"
-    arguments = ["--schema", str(schema), "--mapped-dir", str(mapped), "--prefix", "SYNTH", "--postfix=-data"]
+    arguments = ["--schema", str(schema), "--mapped-dir", str(mapped), "--prefix", "SYNTH"]
     assert main(arguments) == 0
     assert json.loads((mapped.parent / "provenance.json").read_text()) == {
         "from_profile": True,
@@ -209,7 +209,7 @@ def test_validate_command_reports_invalid_records(profile_dir, schema, tmp_path,
         "floor_filled": {},
     }
 
-    path = mapped / "SYNTH-Procedure--data.jsonl"
+    path = mapped / "SYNTH-Procedure.jsonl"
     broken = [json.loads(line) | {"procedure_status": "MAYBE"} for line in path.read_text().splitlines()]
     path.write_text("".join(json.dumps(record) + "\n" for record in broken))
     capsys.readouterr()

@@ -251,8 +251,13 @@ def main(argv=None):
     parser.add_argument("--show", type=int, default=5, help="kinds of problem to print per class")
     args = parser.parse_args(argv)
 
-    fmt, files = find_entity_files(args.mapped_dir, None, args.prefix, args.postfix)
-    if fmt == "tsv":
+    # A TSV is flattened and cannot be validated, so another format is read when there is one.
+    files = {}
+    for fmt in ("jsonl", "yaml", "yml", "json"):
+        _, files = find_entity_files(args.mapped_dir, fmt, args.prefix, args.postfix)
+        if files:
+            break
+    if not files and find_entity_files(args.mapped_dir, "tsv", args.prefix, args.postfix)[1]:
         parser.error("TSV output is flattened and cannot be validated; use YAML, JSON or JSONL")
     if not files:
         print("no records found", file=sys.stderr)

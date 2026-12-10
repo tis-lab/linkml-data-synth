@@ -49,8 +49,8 @@ SINGLETONS = ("ResearchStudy",)
 # Keys of a listed concept that describe the concept and are not slots.
 CONCEPT_SETTINGS = ("participant_fraction", "records_per_participant", "visits")
 
+# Every file is named so it cannot be mistaken for mapped output of real data.
 FILE_PREFIX = "SYNTH"
-FILE_POSTFIX = "-data"
 
 DEFAULTS = {
     "seed": 20261203,
@@ -669,6 +669,48 @@ class StudyEmitter:
         return self.records
 
 
+def strip_nulls(value):
+    """Drop empty slots at every depth, as linkml-map does when it writes a record."""
+    if isinstance(value, dict):
+        return {k: strip_nulls(v) for k, v in value.items() if v is not None}
+    if isinstance(value, list):
+        return [strip_nulls(item) for item in value]
+    return value
+
+
+def flatten(record, prefix=""):
+    """Flatten nested objects into parent__child columns; lists stay whole."""
+    flat = {}
+    for name, value in record.items():
+        if isinstance(value, dict):
+            flat.update(flatten(value, f"{prefix}{name}{SEP}"))
+        else:
+            flat[prefix + name] = value
+    return flat
+
+
+def tsv_cell(value):
+    """Write one value as linkml-map writes it in a TSV: lists as JSON, quoted only when it must be."""
+    if value is None:
+        return ""
+    if isinstance(value, (list, dict)):
+        return json.dumps(value, ensure_ascii=False)
+    text = str(value)
+    if "\t" in text or '"' in text or "\n" in text:
+        return '"' + text.replace('"', '""') + '"'
+    return text
+
+
+def write_tsv(path, rows):
+    """Write records as a TSV with a column for every slot any of them fills."""
+    flat = [flatten(row) for row in rows]
+    headers = list(dict.fromkeys(name for row in flat for name in row))
+    with open(path, "w") as fh:
+        fh.write("\t".join(headers) + "\n")
+        for row in flat:
+            fh.write("\t".join(tsv_cell(row.get(name)) for name in headers) + "\n")
+
+
 def replace_text(value, replacements):
     """
     Rewrite strings throughout a record, so a synthetic study does not carry a real one's name.
@@ -730,9 +772,13 @@ def emit_study(study, config, view=None):
 
 def write_study(out_dir, slug, records, provenance=None):
     """
-    Write one JSONL file per top-level entity, laid out like linkml-map output.
+    Write each top-level entity as JSONL and as TSV, laid out as dm-bip lays out mapped output.
 
-    Beside them, `provenance.json` names what did not come from the profile, so
+    A study's records go in `mapped-data/`, one pair of files per class, named
+    for the class with the prefix that marks them synthetic: dm-bip's own
+    naming with a mapping prefix set. Records are written the way linkml-map
+    writes them, so anything that reads real mapped output reads these. Beside
+    them, `provenance.json` names what did not come from the profile, so
     nobody mistakes it for a description of the real study.
     """
     mapped = out_dir / slug / "mapped-data"
@@ -740,10 +786,11 @@ def write_study(out_dir, slug, records, provenance=None):
     provenance = provenance or {"from_profile": False, "from_schema": [], "floor_filled": {}}
     (out_dir / slug / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
     for entity, rows in records.items():
-        path = mapped / f"{FILE_PREFIX}-{entity}-{FILE_POSTFIX}.jsonl"
-        with open(path, "w") as fh:
+        rows = [strip_nulls(row) for row in rows]
+        with open(mapped / f"{FILE_PREFIX}-{entity}.jsonl", "w") as fh:
             for row in rows:
-                fh.write(json.dumps(row) + "\n")
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        write_tsv(mapped / f"{FILE_PREFIX}-{entity}.tsv", rows)
 
 
 def main(argv=None):
