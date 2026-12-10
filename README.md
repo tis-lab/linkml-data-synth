@@ -86,6 +86,45 @@ required. These values are valid for the model and say nothing about any real
 study, so `emit` marks them in its output and lists them in each study's
 `provenance.json`.
 
+## Without a profile
+
+A study that names no profile is drawn from the schema and the `universe` file
+alone, so nobody needs access to real data to produce valid records:
+
+```yaml
+schema: model.yaml
+studies:
+  - slug: study_one
+    universe: universe.yaml
+```
+
+The schema gives the structure, but it has no place to say that a height is
+around 168 cm and a glucose reading around 95 mg/dL: both sit in the same slot.
+That belongs to the concept, so the `universe` file carries it, written from
+public knowledge:
+
+```yaml
+MeasurementObservation:
+  OBA:VT0001253:
+    participant_fraction: 0.9
+    records_per_participant: 2
+    value_quantity__unit: cm
+    value_quantity__value_decimal: {mean: 168, sd: 10, min: 120, max: 210}
+Visit:
+  EXAM 1:
+  EXAM 2: {participant_fraction: 0.8}
+```
+
+A number is drawn around the mean and kept within the bounds, or evenly between
+the bounds when there is no mean. A concept that does not say how common it is
+goes to `schema_fraction` of participants, with one record each. A listed value
+that the schema's enumeration does not permit is left for the schema to draw,
+and named in the output.
+
+The same file fills in what a profile hides, so a study that has a profile uses
+these ranges for its rare concepts too. `provenance.json` records whether a
+profile was behind each study.
+
 ## Disclosure control
 
 Everything `profile` writes is aggregate, and these rules apply to all of it:

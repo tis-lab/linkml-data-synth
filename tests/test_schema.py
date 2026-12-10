@@ -43,6 +43,7 @@ classes:
       age_at_procedure: {range: integer}
       score: {range: integer, minimum_value: 1, maximum_value: 5}
       note: {}
+      grade: {range: GradeEnum}
       quantity: {range: Quantity, required: true}
   Quantity:
     attributes:
@@ -51,6 +52,12 @@ classes:
 enums:
   StatusEnum:
     permissible_values: {PRESENT: {}, ABSENT: {}}
+  GradeEnum:
+    inherits: [LowEnum]
+    include:
+      - permissible_values: {HIGH: {}}
+  LowEnum:
+    permissible_values: {LOW: {}}
   ProcedureEnum:
     permissible_values: {"OMOP:1": {}, "OMOP:2": {}}
   UnitEnum:
@@ -197,6 +204,7 @@ def test_validate_command_reports_invalid_records(profile_dir, schema, tmp_path,
     arguments = ["--schema", str(schema), "--mapped-dir", str(mapped), "--prefix", "SYNTH", "--postfix=-data"]
     assert main(arguments) == 0
     assert json.loads((mapped.parent / "provenance.json").read_text()) == {
+        "from_profile": True,
         "from_schema": ["Procedure"],
         "floor_filled": {},
     }
@@ -207,3 +215,72 @@ def test_validate_command_reports_invalid_records(profile_dir, schema, tmp_path,
     capsys.readouterr()
     assert main(arguments) == 1
     assert "'MAYBE' is not a permitted value" in capsys.readouterr().out
+
+
+def test_study_with_no_profile_is_drawn_from_the_schema_and_the_list_of_concepts(schema):
+    """Structure comes from the schema; what each concept looks like comes from the list."""
+    universe = {
+        "Visit": {"EXAM 1": None, "EXAM 2": {"participant_fraction": 0.5}},
+        "Procedure": {
+            "OMOP:1": {
+                "participant_fraction": 0.8,
+                "records_per_participant": 2,
+                "procedure_status": "PRESENT",
+                "age_at_procedure": {"mean": 60, "sd": 10, "min": 40, "max": 80},
+                "score": {"min": 2, "max": 3},
+            },
+            "OMOP:2": None,
+        },
+    }
+    config = {**DEFAULTS, "participants": 400, "universe": universe}
+    records, _, provenance = emit_study({"slug": "model_only"}, config, load_view(schema))
+
+    people = {r["id"] for r in records["Participant"]}
+    assert len(people) == 400
+    visits = {r["id"]: r for r in records["Visit"]}
+    assert sum(v["name"] == "EXAM 1" for v in visits.values()) == 400
+    assert 150 < sum(v["name"] == "EXAM 2" for v in visits.values()) < 250
+
+    first = [r for r in records["Procedure"] if r["procedure_concept"] == "OMOP:1"]
+    assert 0.7 < len({r["associated_participant"] for r in first}) / 400 < 0.9
+    assert 1.8 < len(first) / len({r["associated_participant"] for r in first}) < 2.2
+    assert all(r["associated_participant"] in people for r in first)
+    assert {r["associated_visit"] for r in first if "associated_visit" in r} <= set(visits)
+    assert {r["procedure_status"] for r in first} == {"PRESENT"}
+    ages = [r["age_at_procedure"] for r in first]
+    assert all(isinstance(a, int) and 40 <= a <= 80 for a in ages) and 57 < sum(ages) / len(ages) < 63
+    assert {r["score"] for r in first} == {2, 3}
+    # A concept that says nothing about itself gets the default share of participants.
+    second = [r for r in records["Procedure"] if r["procedure_concept"] == "OMOP:2"]
+    assert 60 < len(second) < 140
+    assert provenance["from_profile"] is False
+    assert all(report["failed"] == 0 for report in validate(schema, records).values())
+
+
+def test_study_with_no_profile_needs_a_schema():
+    with pytest.raises(SystemExit, match="needs `schema`"):
+        emit_study({"slug": "model_only"}, {**DEFAULTS}, None)
+
+
+def test_number_for_a_rare_concept_comes_from_its_stated_range(profile_dir, schema):
+    """A profile hides a rare concept; the list still says what its values look like."""
+    universe = {"Procedure": {"OMOP:1": {"age_at_procedure": {"mean": 60, "sd": 5, "min": 50, "max": 70}}}}
+    records, _, _ = emit(profile_dir, schema, universe=universe, rare_floor=5)
+    assert len(records["Procedure"]) == 5
+    assert all(50 <= r["age_at_procedure"] <= 70 for r in records["Procedure"])
+
+
+def test_listed_value_the_schema_does_not_permit_is_drawn_from_the_schema_instead(schema):
+    """A list written for an older schema must not put a value the schema has dropped into a record."""
+    universe = {"Procedure": {"OMOP:1": {"procedure_status": "ONGOING", "note": "as listed"}}}
+    config = {**DEFAULTS, "participants": 100, "universe": universe}
+    records, notes, _ = emit_study({"slug": "model_only"}, config, load_view(schema))
+    assert {r["procedure_status"] for r in records["Procedure"]} <= {"PRESENT", "ABSENT"}
+    assert {r["note"] for r in records["Procedure"]} == {"as listed"}
+    assert "Procedure.procedure_status: ONGOING is listed for it, but the schema does not permit it" in notes
+
+
+def test_enumeration_values_include_those_inherited_and_included(schema):
+    config = {**DEFAULTS, "participants": 200, "entities": ["Participant", "Procedure"], "schema_fill": 1.0}
+    records, _, _ = emit_study({"slug": "model_only"}, config, load_view(schema))
+    assert {r["grade"] for r in records["Procedure"]} == {"LOW", "HIGH"}

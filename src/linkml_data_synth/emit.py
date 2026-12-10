@@ -46,6 +46,9 @@ STRUCTURAL = ("Participant", "Person", "Visit")
 # Describes the study, not its participants: one record.
 SINGLETONS = ("ResearchStudy",)
 
+# Keys of a listed concept that describe the concept and are not slots.
+CONCEPT_SETTINGS = ("participant_fraction", "records_per_participant")
+
 FILE_PREFIX = "SYNTH"
 FILE_POSTFIX = "-data"
 
@@ -63,6 +66,13 @@ DEFAULTS = {
     # about a concept too few participants have, so every concept listed here
     # that the profile does not describe is emitted anyway, for `rare_floor`
     # participants. Its presence then says only that the study maps it.
+    #
+    # A slot may also be given {mean, sd, min, max} to draw a number from: a
+    # plausible range for that concept, from public knowledge. A study with no
+    # profile is drawn from this list and the schema alone, and there a concept
+    # may say what share of participants have it (`participant_fraction`,
+    # otherwise `schema_fraction`) and how many records each
+    # (`records_per_participant`, otherwise one).
     "universe": None,
     # Participants given each such concept; zero leaves them out.
     "rare_floor": 1,
@@ -196,6 +206,30 @@ def pick(rng, profile, count=1, allowed=None, hidden=()):
     return chosen
 
 
+def draw_prior(rng, prior, standing=None, rho=0.0):
+    """
+    Draw a number from a stated range: {mean, sd, min, max}, any of them optional.
+
+    With a mean and sd the draw is normal, kept within the bounds; with bounds
+    alone it is uniform. `standing` is the participant's fixed standing for the
+    measure, so their repeated values resemble each other.
+    """
+    low, high = prior.get("min"), prior.get("max")
+    if prior.get("mean") is not None:
+        z = rng.gauss(0, 1) if standing is None else rho * standing + (1 - rho**2) ** 0.5 * rng.gauss(0, 1)
+        x = prior["mean"] + prior.get("sd", 0) * z
+    elif low is not None and high is not None:
+        x = rng.uniform(low, high)
+    else:
+        return None
+    if low is not None:
+        x = max(x, low)
+    if high is not None:
+        x = min(x, high)
+    whole_numbers = all(isinstance(v, int) for v in prior.values() if not isinstance(v, bool))
+    return round(x) if whole_numbers else float(f"{x:.4g}")
+
+
 def mean_count(profile):
     """Mean of a count slot profile, of either kind."""
     if profile.get("kind") == "numeric":
@@ -233,6 +267,8 @@ class StudyEmitter:
         """Set up a deterministic generator for the study."""
         self.slug = slug
         self.entities = profile["entities"]
+        # With no profile, the list of concepts and the schema are all there is.
+        self.model_only = not self.entities
         self.config = config
         self.rng = random.Random(f"{config['seed']}/{slug}")
         self.excluded_slots = set(config["exclude_slots"])
@@ -446,7 +482,7 @@ class StudyEmitter:
         floor = self.config["rare_floor"]
         profile = self.entities.get(entity, {"groups": {}, "group_by": None})
         missing = [str(k) for k in keys if str(k) not in profile["groups"] and str(k) not in self.excluded_concepts]
-        if not missing or not floor:
+        if not missing or not (floor or self.model_only):
             return
         use_schema = self.drawer and self.drawer.has_class(entity)
         group_by = profile["group_by"] or (self.drawer.concept_slot(entity) if use_schema else None)
@@ -456,28 +492,78 @@ class StudyEmitter:
 
         borrowed = None if use_schema else max(profile["groups"].values(), key=lambda g: g["n_records"] or 0)
         out = self.records.setdefault(entity, [])
+        by_id = {p.id: p for p in participants}
+        unfit = set()
         for key in missing:
-            members = self.rng.sample(participants, min(floor, len(participants)))
-            values = fixed.get(key) or fixed.get(coerce(key)) or {}
+            stated = fixed.get(key) or fixed.get(coerce(key)) or {}
+            values = {name: value for name, value in stated.items() if name not in CONCEPT_SETTINGS}
+            if use_schema:
+                values = self.permitted(entity, values, unfit)
+            each = 1
+            if self.model_only:
+                # Nothing says the concept is rare, so it gets a share of the study.
+                share = stated.get(
+                    "participant_fraction", 1 if entity in STRUCTURAL else self.config["schema_fraction"]
+                )
+                members = [p for p in participants if self.rng.random() < share]
+                each = stated.get("records_per_participant", 1)
+            else:
+                members = self.rng.sample(participants, min(floor, len(participants)))
             start = len(out)
             if borrowed:
                 self.emit_group(entity, group_by, key, borrowed, members)
             for participant in [] if borrowed else members:
-                self.counter += 1
-                visits = list(participant.visits.values())
-                visit_id = self.rng.choice(visits) if visits else None
-                given = {group_by: key, **{name: None for name in values if SEP not in name}}
-                record = self.drawer.record(
-                    entity, participant, visit_id, new_id(self.slug, entity, self.counter), given=given
-                )
-                out.append({name: value for name, value in record.items() if value is not None})
+                for _ in range(max(1, whole(self.rng, each))):
+                    self.counter += 1
+                    visits = list(participant.visits.values())
+                    visit_id = self.rng.choice(visits) if visits else None
+                    given = {group_by: key, **{name: None for name in values if SEP not in name}}
+                    record_id = new_id(self.slug, entity, self.counter)
+                    record = self.drawer.record(entity, participant, visit_id, record_id, given=given)
+                    if entity == "Visit":
+                        participant.visits.setdefault(key, record_id)
+                    out.append({name: value for name, value in record.items() if value is not None})
             for record in out[start:]:
+                owner = by_id.get(record.get("associated_participant"))
                 for name, value in values.items():
-                    if f"{entity}.{name}" not in self.excluded_slots:
-                        set_path(record, name, self.rng.choice(value) if isinstance(value, list) else value)
+                    if f"{entity}.{name}" in self.excluded_slots:
+                        continue
+                    if isinstance(value, dict):
+                        standing = owner.latent.setdefault((entity, key, name), self.rng.gauss(0, 1)) if owner else None
+                        value = draw_prior(self.rng, value, standing, self.config["rho"])
+                        if value is None:
+                            continue
+                    elif isinstance(value, list):
+                        value = self.rng.choice(value)
+                    if use_schema and SEP not in name:
+                        value = self.drawer.fit(entity, name, value)
+                    set_path(record, name, value)
         self.floor_filled[entity] = sorted(missing)
+        self.skipped.extend(sorted(unfit))
         if borrowed:
             self.skipped.append(f"{entity}: {len(missing)} concepts drawn with the shape of the most common one")
+
+    def permitted(self, entity, values, unfit):
+        """
+        Drop the values listed for a concept that the schema's enumeration does not permit.
+
+        A list written for an earlier version of the schema can name values the
+        current one has replaced. Those slots are then drawn from the schema
+        like any other, and `unfit` collects a note of each.
+        """
+        kept = {}
+        for name, value in values.items():
+            if SEP in name or isinstance(value, dict):
+                kept[name] = value
+                continue
+            options = value if isinstance(value, list) else [value]
+            fitting = [option for option in options if self.drawer.fit(entity, name, option) is not None]
+            for option in options:
+                if option not in fitting:
+                    unfit.add(f"{entity}.{name}: {option} is listed for it, but the schema does not permit it")
+            if fitting:
+                kept[name] = fitting if isinstance(value, list) else fitting[0]
+        return kept
 
     def emit_from_schema(self, entity, participants):
         """
@@ -490,14 +576,21 @@ class StudyEmitter:
         if entity in SINGLETONS:
             participants = participants[:1]
         out = self.records.setdefault(entity, [])
-        fraction = 1 if entity in SINGLETONS else self.config["schema_fraction"]
+        # Everyone has the records other records point at.
+        fraction = 1 if entity in SINGLETONS + STRUCTURAL else self.config["schema_fraction"]
         for participant in participants:
             if self.rng.random() >= fraction:
                 continue
             self.counter += 1
             visits = list(participant.visits.values())
             visit_id = self.rng.choice(visits) if visits else None
-            out.append(self.drawer.record(entity, participant, visit_id, new_id(self.slug, entity, self.counter)))
+            record_id = {"Participant": participant.id, "Person": participant.person_id}.get(
+                entity, new_id(self.slug, entity, self.counter)
+            )
+            record = self.drawer.record(entity, participant, visit_id, record_id)
+            if entity == "Visit":
+                participant.visits.setdefault(record.get("name", "visit"), record_id)
+            out.append(record)
         self.from_schema.append(entity)
 
     def run(self):
@@ -513,7 +606,14 @@ class StudyEmitter:
                 self.emit_entity(entity, participants)
 
         allowed = self.config["entities"]
-        for entity, keys in self.universe.items():
+        if self.model_only and self.drawer:
+            # Later records refer to these, so they are drawn before anything else.
+            for entity in STRUCTURAL:
+                asked = allowed is None or entity in allowed
+                if asked and entity not in self.universe and self.drawer.has_class(entity):
+                    self.emit_from_schema(entity, participants)
+        listed = sorted(self.universe.items(), key=lambda item: item[0] not in STRUCTURAL)
+        for entity, keys in listed:
             if "." in entity:
                 self.skipped.append(f"{entity}: nested, so concepts the profile does not describe are not added")
             elif allowed is None or entity in allowed:
@@ -522,6 +622,8 @@ class StudyEmitter:
         # Classes asked for by name that nothing else describes come from the schema.
         for entity in allowed or []:
             if entity in self.entities or entity in self.universe or not self.drawer:
+                continue
+            if entity in self.from_schema:
                 continue
             if self.drawer.has_class(entity):
                 self.emit_from_schema(entity, participants)
@@ -569,7 +671,12 @@ def emit_study(study, config, view=None):
     not drawn from the profile: classes and slots that came from the schema, and
     the concepts emitted because the study can carry them.
     """
-    profile = json.loads((config["profiles"] / study["profile"]).read_text())
+    if study.get("profile"):
+        profile = json.loads((config["profiles"] / study["profile"]).read_text())
+    elif view is None:
+        raise SystemExit(f"{study['slug']}: a study with no profile is drawn from the schema, so needs `schema`")
+    else:
+        profile = {"entities": {}}
     settings = {**config, **{k: v for k, v in study.items() if k in DEFAULTS}}
     if isinstance(settings["universe"], (str, Path)):
         path = Path(config.get("config_dir", ".")) / settings["universe"]
@@ -578,7 +685,12 @@ def emit_study(study, config, view=None):
     records = emitter.run()
     replacements = study.get("replace", {})
     records = {entity: [replace_text(r, replacements) for r in rows] for entity, rows in records.items()}
-    provenance = {"from_schema": sorted(emitter.from_schema), "floor_filled": emitter.floor_filled}
+    provenance = {
+        # Whether a profile of a real study was behind it; never which one.
+        "from_profile": bool(study.get("profile")),
+        "from_schema": sorted(emitter.from_schema),
+        "floor_filled": emitter.floor_filled,
+    }
     return records, emitter.skipped, provenance
 
 
@@ -591,7 +703,7 @@ def write_study(out_dir, slug, records, provenance=None):
     """
     mapped = out_dir / slug / "mapped-data"
     mapped.mkdir(parents=True, exist_ok=True)
-    provenance = provenance or {"from_schema": [], "floor_filled": {}}
+    provenance = provenance or {"from_profile": False, "from_schema": [], "floor_filled": {}}
     (out_dir / slug / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
     for entity, rows in records.items():
         path = mapped / f"{FILE_PREFIX}-{entity}-{FILE_POSTFIX}.jsonl"
@@ -626,7 +738,10 @@ def main(argv=None):
             if "." in name:
                 print(f"  note — {name}: added from the schema")
         for entity, keys in provenance["floor_filled"].items():
-            print(f"  note — {entity}: {len(keys)} concepts emitted that the profile does not describe")
+            source = (
+                "that the profile does not describe" if provenance.get("from_profile") else "from the list of concepts"
+            )
+            print(f"  note — {entity}: {len(keys)} concepts emitted {source}")
         for note in skipped:
             print(f"  note — {note}")
     return 0
