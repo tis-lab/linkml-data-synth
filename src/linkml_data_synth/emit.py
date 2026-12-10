@@ -719,6 +719,8 @@ def write_parquet(path, jsonl):
 
     DuckDB reads the JSONL and infers a column type per slot, with nested
     objects as structs, which is how linkml-map builds its Parquet output.
+    Every record is read to find the columns, not a sample from the top of the
+    file: a slot first filled far down the file would otherwise stop the write.
     """
     try:
         import duckdb
@@ -731,7 +733,7 @@ def write_parquet(path, jsonl):
     connection = duckdb.connect()
     try:
         connection.execute(
-            f"COPY (SELECT * FROM read_json_auto({quoted(jsonl)})) TO {quoted(path)} (FORMAT PARQUET)"  # noqa: S608
+            f"COPY (SELECT * FROM read_json_auto({quoted(jsonl)}, sample_size=-1)) TO {quoted(path)} (FORMAT PARQUET)"  # noqa: S608
         )
     finally:
         connection.close()
