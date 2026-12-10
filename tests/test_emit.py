@@ -301,3 +301,30 @@ def test_flat_measure_near_zero_keeps_its_mean():
     drawn = [value_at((i + 0.5) / 20000) for i in range(20000)]
     assert abs(sum(drawn) / len(drawn) - 16500) < 300
     assert min(drawn) >= 0
+
+
+def test_compare_allows_for_chance_and_for_what_the_schema_fills_in():
+    slot = {"fill": 1.0, "kind": "categorical", "values": {"PRESENT": 0.5, "ABSENT": 0.1}, "other": 0.4}
+    group = {"participant_fraction": 0.074, "slots": {"condition_status": slot}}
+    reference = {"entities": {"Condition": {"groups": {"MONDO:0005148": group}}}}
+    small = copy.deepcopy(reference)
+    small.update(n_participants=300, disclosure={"min_cell": 21})
+    drawn = small["entities"]["Condition"]["groups"]["MONDO:0005148"]["slots"]
+
+    # The reference's `other` was spread over schema values, each too rare to name.
+    drawn["condition_status"] = {"fill": 1.0, "kind": "categorical", "values": {"PRESENT": 0.5}, "other": 0.5}
+    assert compare(reference, small) == (1, [], 0)
+    drawn["condition_status"].update(values={"PRESENT": 0.2}, other=0.8)
+    assert compare(reference, small)[1]
+
+    # A number with few values is categories in one profile and a number in the other.
+    group["slots"]["grade"] = {"fill": 1.0, "kind": "categorical", "values": {"1": 0.5, "2": 0.5}, "other": 0.0}
+    drawn["condition_status"].update(values={"PRESENT": 0.5}, other=0.5)
+    drawn["grade"] = {"fill": 1.0, "kind": "numeric", "mean": 1.5, "sd": 0.5}
+    assert compare(reference, small) == (1, [], 0)
+    drawn["grade"]["mean"] = 1.9
+    assert compare(reference, small)[1] == ["Condition [MONDO:0005148] grade: mean 1.5 vs 1.9 (sd 0.5)"]
+
+    # 22 participants expected: a draw could easily leave fewer than 21.
+    del small["entities"]["Condition"]["groups"]["MONDO:0005148"]
+    assert compare(reference, small) == (0, [], 1)
