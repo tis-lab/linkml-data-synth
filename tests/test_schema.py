@@ -225,6 +225,7 @@ def test_study_with_no_profile_is_drawn_from_the_schema_and_the_list_of_concepts
             "OMOP:1": {
                 "participant_fraction": 0.8,
                 "records_per_participant": 2,
+                "visits": {"EXAM 1": 0.75, "EXAM 2": 0.25},
                 "procedure_status": {"shares": {"PRESENT": 0.9, "ABSENT": 0.1, "ONGOING": 5}},
                 "age_at_procedure": {"mean": 60, "sd": 10, "min": 40, "max": 80},
                 "score": {"min": 2, "max": 3},
@@ -245,7 +246,10 @@ def test_study_with_no_profile_is_drawn_from_the_schema_and_the_list_of_concepts
     assert 0.7 < len({r["associated_participant"] for r in first}) / 400 < 0.9
     assert 1.8 < len(first) / len({r["associated_participant"] for r in first}) < 2.2
     assert all(r["associated_participant"] in people for r in first)
-    assert {r["associated_visit"] for r in first if "associated_visit" in r} <= set(visits)
+    # Every record sits at one of the visits the concept is recorded at, in the shares given.
+    names = [visits[r["associated_visit"]]["name"] for r in first]
+    assert 0.7 < names.count("EXAM 1") / len(names) < 0.8
+    assert all(visits[r["associated_visit"]]["associated_participant"] == r["associated_participant"] for r in first)
     # Shares are followed, and a value the schema does not permit is never drawn.
     assert {r["procedure_status"] for r in first} == {"PRESENT", "ABSENT"}
     assert 0.85 < sum(r["procedure_status"] == "PRESENT" for r in first) / len(first) < 0.95

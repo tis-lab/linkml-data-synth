@@ -47,7 +47,7 @@ STRUCTURAL = ("Participant", "Person", "Visit")
 SINGLETONS = ("ResearchStudy",)
 
 # Keys of a listed concept that describe the concept and are not slots.
-CONCEPT_SETTINGS = ("participant_fraction", "records_per_participant")
+CONCEPT_SETTINGS = ("participant_fraction", "records_per_participant", "visits")
 
 FILE_PREFIX = "SYNTH"
 FILE_POSTFIX = "-data"
@@ -73,7 +73,8 @@ DEFAULTS = {
     # profile is drawn from this list and the schema alone, and there a concept
     # may say what share of participants have it (`participant_fraction`,
     # otherwise `schema_fraction`) and how many records each
-    # (`records_per_participant`, otherwise one).
+    # (`records_per_participant`, otherwise one). `visits` gives the share of a
+    # concept's records at each visit, by name: {EXAM 1: 0.6, EXAM 2: 0.4}.
     "universe": None,
     # Participants given each such concept; zero leaves them out.
     "rare_floor": 1,
@@ -513,12 +514,15 @@ class StudyEmitter:
             start = len(out)
             if borrowed:
                 self.emit_group(entity, group_by, key, borrowed, members)
+            shares = stated.get("visits") or {}
+            attendance = {name: sum(name in p.visits for p in members) / len(members) for name in shares if members}
+            has_visit = use_schema and self.drawer.slot(entity, "associated_visit") is not None
             for participant in [] if borrowed else members:
-                for _ in range(max(1, whole(self.rng, each))):
+                for visit_id in self.sited(participant, each, shares, attendance):
                     self.counter += 1
-                    visits = list(participant.visits.values())
-                    visit_id = self.rng.choice(visits) if visits else None
                     given = {group_by: key, **{name: None for name in values if SEP not in name}}
+                    if visit_id and has_visit:
+                        given["associated_visit"] = visit_id
                     record_id = new_id(self.slug, entity, self.counter)
                     record = self.drawer.record(entity, participant, visit_id, record_id, given=given)
                     if entity == "Visit":
@@ -546,6 +550,24 @@ class StudyEmitter:
         self.skipped.extend(sorted(unfit))
         if borrowed:
             self.skipped.append(f"{entity}: {len(missing)} concepts drawn with the shape of the most common one")
+
+    def sited(self, participant, each, shares, attendance):
+        """
+        Decide which visits a participant's records of a listed concept fall on.
+
+        `shares` is the share of the concept's records at each visit. Someone
+        who attended a visit gets records there at the rate that reproduces
+        its share across everyone who attended, so a person who missed a visit
+        has fewer records. With no shares, each record sits at any visit of theirs.
+        """
+        if not shares:
+            visits = list(participant.visits.values())
+            return [self.rng.choice(visits) if visits else None for _ in range(max(1, whole(self.rng, each)))]
+        plan = []
+        for name, share in shares.items():
+            if name in participant.visits and attendance.get(name):
+                plan += [participant.visits[name]] * whole(self.rng, each * share / attendance[name])
+        return plan
 
     def permitted(self, entity, values, unfit):
         """
