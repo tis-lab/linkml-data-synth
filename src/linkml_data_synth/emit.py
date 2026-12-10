@@ -35,6 +35,8 @@ SEP = "__"
 ALL_RECORDS = "_all"
 MISSING_GROUP = "_missing"
 VISIT_JOIN = f"associated_visit{SEP}"
+# Keys of an attendance table that are not visit names.
+AGED, AGED_AT = "\x00aged", "\x00aged at"
 GROUPS_SUFFIX = f"{SEP}groups"
 
 # Fixed so identifiers survive the project being renamed or moved.
@@ -105,7 +107,24 @@ class Participant:
     id: str
     person_id: str
     visits: dict = field(default_factory=dict)
+    # Every Visit record of each name, as (id, age at its start or None).
+    attended: dict = field(default_factory=dict)
     latent: dict = field(default_factory=dict)
+
+    def aged(self, name):
+        """List the participant's visits of a name that have an age."""
+        return [visit for visit in self.attended.get(name, []) if visit[1] is not None]
+
+
+@dataclass
+class Presence:
+    """Whether a participant can have a group's records at a visit of a given name."""
+
+    aged_only: bool = False
+
+    def __call__(self, participant, name):
+        """Test one participant and visit name."""
+        return bool(participant.aged(name)) if self.aged_only else name in participant.visits
 
 
 def new_id(*parts):
@@ -248,12 +267,12 @@ def whole(rng, expected):
     return int(expected) + (rng.random() < expected - int(expected))
 
 
-def draw_count(rng, profile):
+def draw_count(rng, profile, least=1):
     """Draw how many of something there are, from either kind of slot profile."""
     if profile.get("kind") == "numeric":
-        return max(1, int(quantile_function(profile)(rng.random())))
+        return max(least, int(quantile_function(profile)(rng.random())))
     values = pick(rng, profile)
-    return max(1, int(coerce(values[0]))) if values else 1
+    return max(least, int(coerce(values[0]))) if values else 1
 
 
 def set_path(record, name, value):
@@ -283,6 +302,8 @@ class StudyEmitter:
         self.from_schema = []
         self.floor_filled = {}
         self.universe = config["universe"] or {}
+        # Which nested objects each of a participant's next records holds.
+        self.combinations = {}
         self.drawer = SchemaDrawer(view, self.rng, config) if view else None
         self.added = {}
         for name in config["add_slots"] if view else []:
@@ -320,17 +341,23 @@ class StudyEmitter:
             return record_id if name == "id" else new_id(record_id, name)
         if leaf == "identity":
             return [f"{FILE_PREFIX}-{self.slug}-{participant.index + 1:06d}"]
-        return {
+        known = {
             "associated_participant": participant.id,
             "associated_person": participant.person_id,
             "associated_visit": visit_id,
-        }.get(leaf)
+        }
+        # A reference to anything else points at a record that is not emitted;
+        # the slot is still filled as often as the profile says.
+        return known[leaf] if leaf in known else new_id(record_id, name)
 
     def build(self, entity, slots, participant, visit_id=None, record_id=None, key=None):
         """Draw one record of an entity from a group's slot profiles."""
         self.counter += 1
         record_id = record_id or new_id(self.slug, entity, self.counter)
         record = {}
+        # Slots filled equally often are filled together: an end date with its
+        # start date, an age at death with a vital status.
+        together = {}
         for name, profile in slots.items():
             if name.startswith(VISIT_JOIN) or name.endswith(GROUPS_SUFFIX):
                 continue
@@ -348,19 +375,24 @@ class StudyEmitter:
                 elif self.rng.random() < dangling:
                     record[name] = new_id(record_id, "visit")
                 continue
-            if self.rng.random() >= profile.get("fill", 1):
+            fill = profile.get("fill", 1)
+            if together.setdefault(fill, self.rng.random()) >= fill:
                 continue
             if f"{entity}.{name}" in self.entities:
                 value = self.children(entity, name, slots, participant, visit_id, record_id)
             elif kind == "reference":
                 value = self.reference(entity, name, participant, visit_id, record_id)
+                if profile.get("multivalued") and value is not None and not isinstance(value, list):
+                    value = [value]
             elif kind == "numeric":
                 value = self.numeric(participant, (entity, key, name), profile)
             else:
                 hidden = self.drawer.unnamed(entity, name, profile) if self.drawer else ()
                 values = [coerce(v) for v in pick(self.rng, profile, hidden=hidden)]
                 value = (values if profile.get("multivalued") else values[0]) if values else None
-            if value is not None and value != []:
+            # A real record can hold a list with nothing in it, and the profile
+            # counts those, so an empty list of nested objects is kept.
+            if value is not None and (value != [] or f"{entity}.{name}" in self.entities):
                 set_path(record, name, value)
         return record
 
@@ -372,11 +404,12 @@ class StudyEmitter:
         if not groups or not self.wanted(child_entity):
             return None
 
-        combination = pick(self.rng, slots.get(name + GROUPS_SUFFIX, {}))
+        planned = self.combinations.get((entity, name))
+        combination = [planned] if planned is not None else pick(self.rng, slots.get(name + GROUPS_SUFFIX, {}))
         if combination:
             keys = [key for key in str(combination[0]).split("|") if key in groups]
         else:
-            count = draw_count(self.rng, slots[name])
+            count = draw_count(self.rng, slots[name], least=0)
             weights = [group["n_records"] or 1 for group in groups.values()]
             keys = self.rng.choices(list(groups), weights=weights, k=count)
 
@@ -392,7 +425,23 @@ class StudyEmitter:
             items.append(item)
         return items
 
-    def choose_members(self, entity, group, participants):
+    def presence(self, group, participants):
+        """
+        Return the test for whether a participant can have a group's records at a visit.
+
+        Usually that is having attended it. A Visit record can lack an age,
+        though, and when every one of the group's placed records sits at a
+        visit that has one, only such a visit will do.
+        """
+        slot = group["slots"].get(f"{VISIT_JOIN}name", {})
+        ages = group["slots"].get(f"{VISIT_JOIN}age_at_visit_start")
+        if ages and slot.get("fill") and ages.get("fill", 0) >= slot["fill"] - 0.005:
+            names = slot.get("values", {})
+            if any(p.aged(name) for p in participants for name in names):
+                return Presence(aged_only=True)
+        return Presence()
+
+    def choose_members(self, entity, group, participants, at=None):
         """
         Choose the participants who have a group's records.
 
@@ -403,14 +452,24 @@ class StudyEmitter:
         """
         fraction = group.get("participant_fraction")
         fraction = 1 if fraction is None or entity in SINGLETONS else fraction
-        names = group["slots"].get(f"{VISIT_JOIN}name", {}).get("values", {})
-        eligible = [p for p in participants if any(name in p.visits for name in names)]
+        at = at or self.presence(group, participants)
+        slot = group["slots"].get(f"{VISIT_JOIN}name", {})
+        names = slot.get("values", {})
+        eligible = [p for p in participants if any(at(p, name) for name in names)]
         if not eligible:
             return [p for p in participants if self.rng.random() < fraction]
-        chance = min(1, fraction * len(participants) / len(eligible))
-        return [p for p in eligible if self.rng.random() < chance]
+        wanted = fraction * len(participants)
+        members = [p for p in eligible if self.rng.random() < min(1, wanted / len(eligible))]
+        if slot.get("fill", 1) < 1 and wanted > len(eligible):
+            # Some of the group's records sit at no visit the profile names, so
+            # people who attended none of the named ones can have it too.
+            others = [p for p in participants if not any(at(p, name) for name in names)]
+            chance = min(1, (wanted - len(eligible)) / len(others)) if others else 0
+            members += [p for p in others if self.rng.random() < chance]
+            members.sort(key=lambda p: p.index)
+        return members
 
-    def place(self, group, participant, attendance):
+    def place(self, group, participant, attendance, at=None):
         """
         Decide which of a participant's visits their records of a group fall on.
 
@@ -422,28 +481,45 @@ class StudyEmitter:
         """
         slot = group["slots"].get(f"{VISIT_JOIN}name", {})
         names, fill = slot.get("values", {}), slot.get("fill", 0)
-        attended = {name: share for name, share in names.items() if name in participant.visits and share > 0}
+        at = at or Presence()
+        attended = {name: share for name, share in names.items() if at(participant, name) and share > 0}
+        attended = {name: share for name, share in attended.items() if attendance.get(name)}
         if not attended:
             return [None] * draw_count(self.rng, group["records_per_participant"])
 
         mean = mean_count(group["records_per_participant"])
+        lean, with_age = attendance.get(AGED, 0), attendance.get(AGED_AT, {})
         plan = []
         for name, share in attended.items():
-            plan += [name] * whole(self.rng, mean * fill * share / attendance[name])
+            rate = 1 / attendance[name]
+            if lean and 0 < with_age[name] < attendance[name]:
+                # Only some of this visit's records have an age, and the group's
+                # records lean to those.
+                rate *= 1 - lean
+                if participant.aged(name):
+                    rate += lean / with_age[name]
+            plan += [name] * whole(self.rng, mean * fill * share * rate)
         plan += [None] * whole(self.rng, mean * (1 - fill))
         if not plan:
             plan = self.rng.choices(list(attended), weights=list(attended.values()))
         return plan
 
-    def emit_group(self, entity, group_by, key, group, members):
+    def emit_group(self, entity, group_by, key, group, members, at=None):
         """Draw a group's records for the participants who have it."""
         slots = group["slots"]
         out = self.records.setdefault(entity, [])
-        names = slots.get(f"{VISIT_JOIN}name", {}).get("values", {})
-        attendance = {name: sum(name in p.visits for p in members) / len(members) for name in names if members}
+        at = at or Presence()
+        attendance = self.attendance(slots, members, at)
+        ages = slots.get(f"{VISIT_JOIN}age_at_visit_start")
+        nested = [name[: -len(GROUPS_SUFFIX)] for name in slots if name.endswith(GROUPS_SUFFIX)]
         for participant in members:
-            for name in self.place(group, participant, attendance):
-                visit_id = participant.visits[name] if name else None
+            sites = self.place(group, participant, attendance, at)
+            plans = {name: self.match(entity, name, slots, sites) for name in nested}
+            for position, name in enumerate(sites):
+                for slot, plan in plans.items():
+                    self.combinations[(entity, slot)] = plan[position]
+                lean = 1 if at.aged_only else attendance.get(AGED, 0)
+                visit_id = self.visit(participant, name, ages, lean) if name else None
                 record_id = None
                 if entity == "Participant":
                     record_id = participant.id
@@ -458,7 +534,112 @@ class StudyEmitter:
                         record[slot.name] = value
                 if entity == "Visit" and record.get("id"):
                     participant.visits.setdefault(key, record["id"])
+                    participant.attended.setdefault(key, []).append((record["id"], record.get("age_at_visit_start")))
                 out.append(record)
+        for name in nested:
+            self.combinations.pop((entity, name), None)
+
+    def match(self, entity, name, slots, sites):
+        """
+        Decide which nested objects each of a participant's records holds.
+
+        The profile says how often each combination of nested objects occurs,
+        and, for each kind of object, the share of its records at each visit.
+        A record's combination is drawn from those that occur at its visit, so
+        a test done only at one exam is found in that exam's records; and the
+        records at one visit share out its combinations between them.
+        """
+        shares = slots[name + GROUPS_SUFFIX].get("values", {})
+        groups = self.entities.get(f"{entity}.{name}", {}).get("groups", {})
+
+        def at(combination, site):
+            """Share of a combination's objects that sit at a visit (None: at no named visit)."""
+            found = []
+            for key in str(combination).split("|"):
+                visits = groups.get(key, {}).get("slots", {}).get(f"{VISIT_JOIN}name")
+                if visits is None:
+                    continue
+                found.append(visits.get("values", {}).get(site, 0) if site else 1 - visits.get("fill", 0))
+            return sum(found) / len(found) if found else 1
+
+        # One offset per combination for the whole participant: the number they
+        # get over all their visits is then its expected number rounded up or
+        # down, so a test everyone has once is not missed by one person in three.
+        offsets = {combination: self.rng.random() for combination in shares}
+        so_far = dict.fromkeys(shares, 0.0)
+        plan = [None] * len(sites)
+        for site in dict.fromkeys(sites):
+            positions = [position for position, other in enumerate(sites) if other == site]
+            suited = {combination: share * at(combination, site) for combination, share in shares.items()}
+            if not any(suited.values()):
+                suited = shares
+            total = sum(suited.values())
+            counts = {}
+            for combination, weight in suited.items():
+                before = offsets[combination] + so_far[combination]
+                so_far[combination] += len(positions) * weight / total
+                counts[combination] = int(offsets[combination] + so_far[combination]) - int(before)
+            # Rounding can leave a record over or short; the commonest combination absorbs it.
+            while sum(counts.values()) > len(positions):
+                counts[max(counts, key=counts.get)] -= 1
+            drawn = [combination for combination, count in counts.items() for _ in range(count)]
+            while len(drawn) < len(positions):
+                drawn.append(max(suited, key=suited.get))
+            self.rng.shuffle(drawn)
+            for position, combination in zip(positions, drawn, strict=True):
+                plan[position] = combination
+        return plan
+
+    def attendance(self, slots, members, at=None):
+        """
+        Work out how a group's members attended the visits its records sit at.
+
+        Returns the share of members at each visit. A Visit record can lack an
+        age, and where the group's records sit at visits with one more often
+        than attendance alone would give, the result also says how strongly
+        records lean to those (`AGED`, from 0 to 1) and the share of members
+        with an aged visit of each name (`AGED_AT`).
+        """
+        slot = slots.get(f"{VISIT_JOIN}name", {})
+        names = slot.get("values", {})
+        if not members or not names:
+            return {}
+        at = at or Presence()
+        attendance = {name: sum(at(p, name) for p in members) / len(members) for name in names}
+        ages = slots.get(f"{VISIT_JOIN}age_at_visit_start")
+        if not ages or not slot.get("fill") or at.aged_only:
+            return attendance
+        with_age = {name: sum(bool(p.aged(name)) for p in members) / len(members) for name in names}
+        total = sum(share for name, share in names.items() if attendance[name]) or 1
+        indifferent = sum(
+            share * with_age[name] / attendance[name] for name, share in names.items() if attendance[name]
+        )
+        most = sum(share for name, share in names.items() if with_age[name])
+        target = min(1, ages.get("fill", 0) / slot["fill"]) * total
+        if most - indifferent > 1e-6 and target - indifferent > 1e-6:
+            attendance[AGED] = min(1, (target - indifferent) / (most - indifferent))
+            attendance[AGED_AT] = with_age
+        return attendance
+
+    def visit(self, participant, name, ages, lean):
+        """
+        Choose which of a participant's visits of one name a record sits at.
+
+        A name can cover many Visit records, such as every annual follow-up
+        call. A record's visit is the one whose age is nearest an age drawn
+        from what the profile says of the group's visits, so records of a
+        concept asked about late in a study sit at the later ones.
+        """
+        visits = participant.attended.get(name) or [(participant.visits[name], None)]
+        aged = participant.aged(name)
+        if not aged or (len(aged) < len(visits) and self.rng.random() >= lean):
+            chosen = self.rng.choice(visits)
+            if chosen[1] is None or not ages or ages.get("kind") != "numeric":
+                return chosen[0]
+        if len(aged) == 1 or not ages or ages.get("kind") != "numeric":
+            return self.rng.choice(aged)[0]
+        target = quantile_function(ages)(self.rng.random())
+        return min(aged, key=lambda visit: abs(visit[1] - target))[0]
 
     def emit_entity(self, entity, participants):
         """Draw every group of an entity that the profile describes."""
@@ -468,8 +649,9 @@ class StudyEmitter:
         for key, group in profile["groups"].items():
             if key in self.excluded_concepts:
                 continue
-            members = self.choose_members(entity, group, participants)
-            self.emit_group(entity, profile["group_by"], key, group, members)
+            at = self.presence(group, participants)
+            members = self.choose_members(entity, group, participants, at)
+            self.emit_group(entity, profile["group_by"], key, group, members, at)
 
     def fill_floor(self, entity, keys, participants):
         """

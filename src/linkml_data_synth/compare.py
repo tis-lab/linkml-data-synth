@@ -80,15 +80,33 @@ def compare_shares(where, reference, synthetic, tolerance, spread):
             yield f"{where}: share of values the synthetic profile hides {expected} vs {actual}"
 
 
-def compare_slot(where, reference, synthetic, tolerance):
+def hidden_fill(reference, synthetic, size, floor):
+    """
+    Say whether a synthetic fill rate of exactly 0 or 1 may be the profiler's doing.
+
+    A profile reports a slot as never or always filled when too few
+    participants are on the other side. `size` is the most participants the
+    synthetic group could have there if it matched the reference; two standard
+    deviations of sampling are allowed for, as for a missing group.
+    """
+    fill = synthetic.get("fill", 0)
+    if fill not in (0, 1) or not floor:
+        return False
+    rarer = size * (reference.get("fill", 0) if fill == 0 else 1 - reference.get("fill", 0))
+    return rarer - 2 * math.sqrt(max(rarer, 0)) < floor
+
+
+def compare_slot(where, reference, synthetic, tolerance, size=0, floor=0):
     """Yield the differences between one slot's two profiles."""
     if synthetic is None:
         if reference.get("fill", 0) > tolerance:
             yield f"{where}: missing (fill {reference['fill']})"
         return
     gap = abs(reference.get("fill", 0) - synthetic.get("fill", 0))
-    if gap > tolerance:
+    if gap > tolerance and not hidden_fill(reference, synthetic, size, floor):
         yield f"{where}: fill {reference['fill']} vs {synthetic['fill']}"
+    if synthetic.get("fill", 0) == 0:
+        return
 
     kind = reference.get("kind")
     if kind != synthetic.get("kind"):
@@ -121,13 +139,16 @@ def compare_slot(where, reference, synthetic, tolerance):
         yield from found
 
 
-def compare_group(where, reference, synthetic, tolerance):
+def compare_group(where, reference, synthetic, tolerance, floor=0):
     """Yield the differences between one group's two profiles."""
     expected, actual = reference.get("participant_fraction"), synthetic.get("participant_fraction")
-    if expected is not None and actual is not None and abs(expected - actual) > tolerance:
+    # A reference can count more participants in a group than the study has
+    # Participant records; a synthetic study cannot, so all of them is the most.
+    if expected is not None and actual is not None and abs(min(expected, 1) - actual) > tolerance:
         yield f"{where}: participant share {expected} vs {actual}"
+    size = min(synthetic.get("n_participants", 0), synthetic.get("n_records", 0))
     for name, slot in reference["slots"].items():
-        yield from compare_slot(f"{where} {name}", slot, synthetic["slots"].get(name), tolerance)
+        yield from compare_slot(f"{where} {name}", slot, synthetic["slots"].get(name), tolerance, size, floor)
 
 
 def compare(reference, synthetic, tolerance=0.1, entities=None):
@@ -161,7 +182,7 @@ def compare(reference, synthetic, tolerance=0.1, entities=None):
                 differences.append(f"{where}: group missing")
                 continue
             checked += 1
-            differences.extend(compare_group(where, group, actual["groups"][key], tolerance))
+            differences.extend(compare_group(where, group, actual["groups"][key], tolerance, floor))
     return checked, differences, too_small
 
 
