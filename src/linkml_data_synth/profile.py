@@ -27,6 +27,8 @@ Disclosure control is applied to everything written:
 - Counts are rounded to the nearest ``round_to``.
 - Numeric slots report mean, standard deviation and quantiles — never a minimum or a
   maximum — and a quantile only when ``min_cell`` participants sit beyond it.
+- A slot filled for fewer than ``min_cell`` participants is reported as never filled,
+  and one empty for fewer than that as always filled.
 - Identifiers and references report a fill rate and nothing else.
 
 Profile a study once per data release, over all its consent groups together or over
@@ -202,27 +204,30 @@ def load_records(path: Path) -> list[dict[str, Any]]:
     return [doc] if isinstance(doc, dict) else []
 
 
+# Working columns for telling apart copies of one record read from several files.
+_KEY, _FILE, _FILLED = "\x00key", "\x00file", "\x00filled"
+
+
 def load_entity(paths: list[Path], repeated: list[int] | None = None) -> pd.DataFrame:
     """
     Read one entity's files into a single flat frame.
 
     Nested slots become ``parent__child`` columns, matching the TSV layout, so every
     format is profiled through the same code. Lists are left as Python lists. A
-    record whose id and participant were already read from an earlier file is
-    counted once.
+    record read from more than one file, with the same id and participant, is
+    counted once, and the copy with the most slots filled is the one kept.
 
     Args:
         paths: Files for one entity, typically one per consent group.
-        repeated: When given, receives the number of records dropped from each file
-            because an earlier file had them.
+        repeated: When given, receives the number of copies dropped because
+            another file had the same record.
 
     Returns:
         A frame with one row per record.
 
     """
     frames = []
-    seen: set[str] = set()
-    for path in paths:
+    for order, path in enumerate(paths):
         if path.suffix == ".tsv":
             frame = pd.read_csv(path, sep="\t", dtype=str)
             for column in frame.columns:
@@ -230,24 +235,36 @@ def load_entity(paths: list[Path], repeated: list[int] | None = None) -> pd.Data
                     frame[column] = frame[column].map(_parse_cell)
         else:
             frame = pd.json_normalize(load_records(path), sep=SEP)
-        # A record already read from another directory is the same record. dbGaP
-        # repeats a study's whole subject table in every consent group, so pooling
-        # the groups would otherwise count each participant once per group.
         if "id" in frame.columns:
-            known = frame["id"].notna()
             # Matched with the participant too, so ids that are only unique within
             # one file do not make different people's records look the same.
             keys = frame["id"].astype(str)
             if "associated_participant" in frame.columns:
                 keys = keys + "\t" + frame["associated_participant"].astype(str)
-            repeat = known & keys.isin(seen)
-            seen.update(keys[known])
-            if repeat.any():
-                frame = frame[~repeat]
-                if repeated is not None:
-                    repeated.append(int(repeat.sum()))
+            filled = frame.notna().sum(axis=1)
+            frame = frame.assign(**{_KEY: keys.where(frame["id"].notna()), _FILE: order, _FILLED: filled})
         frames.append(frame)
-    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    if not frames:
+        return pd.DataFrame()
+    pooled = pd.concat(frames, ignore_index=True)
+    if _KEY not in pooled.columns:
+        return pooled
+
+    # The same record read from more than one directory is one record. dbGaP
+    # repeats a study's whole subject table in every consent group, so pooling
+    # the groups would otherwise count each participant once per group. The
+    # copies are not alike: a participant's own consent group has their values
+    # and the others have the bare row, so the fullest copy is the one kept.
+    keyed = pooled[pooled[_KEY].notna()]
+    per_file = keyed.groupby([_KEY, _FILE], sort=False)[_FILLED].sum().reset_index()
+    if per_file[_KEY].duplicated().any():
+        fullest = per_file.sort_values([_FILLED, _FILE], ascending=[False, True]).drop_duplicates(_KEY)
+        chosen = pooled[_KEY].map(fullest.set_index(_KEY)[_FILE])
+        repeat = pooled[_KEY].notna() & (pooled[_FILE] != chosen)
+        if repeated is not None:
+            repeated.append(int(repeat.sum()))
+        pooled = pooled[~repeat].reset_index(drop=True)
+    return pooled.drop(columns=[_KEY, _FILE, _FILLED])
 
 
 def add_participant_key(frame: pd.DataFrame) -> pd.DataFrame:
@@ -420,9 +437,15 @@ def profile_slot(name: str, values: pd.Series, pids: pd.Series, min_cell: int) -
 
     """
     filled = ~values.map(_is_missing)
+    # A fill rate just above none or just below all counts the few participants
+    # who differ from the rest, so those few are not told apart from them.
+    if 0 < pids[filled].nunique() < min_cell:
+        filled = filled & False
     profile: dict[str, Any] = {"fill": round(float(filled.mean()), 4) if len(values) else 0.0}
     if not filled.any():
         return profile
+    if 0 < pids[~filled].nunique() < min_cell:
+        profile["fill"] = 1.0
 
     table = pd.DataFrame({"value": values[filled], "pid": pids[filled]}).explode("value").dropna(subset=["value"])
     if table.empty:

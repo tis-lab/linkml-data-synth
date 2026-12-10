@@ -47,8 +47,9 @@ linkml-data-synth compare mystudy_profile.json study_one_profile.json --config c
 `profile` reads TSV, JSONL, YAML or JSON files named for the class they hold
 (`Condition.tsv`), as [linkml-map](https://github.com/linkml/linkml-map) writes
 them, and accepts several directories to pool. A record that appears in more
-than one of them, with the same id and participant, is counted once: dbGaP
-repeats a study's subject table in every consent group. `emit` writes one JSONL
+than one of them, with the same id and participant, is counted once, keeping
+the copy with the most slots filled: dbGaP repeats a study's subject table in
+every consent group, with a participant's values only in their own. `emit` writes one JSONL
 file per class. See [`examples/corpus.yaml`](examples/corpus.yaml) for the configuration:
 how many studies and participants, and which classes, slots and concepts to
 leave out.
@@ -100,6 +101,8 @@ Everything `profile` writes is aggregate, and these rules apply to all of it:
 - Counts are rounded to the nearest `--round-to` (default 10).
 - Numeric slots report mean, standard deviation and quantiles, never a minimum
   or maximum, and a quantile only when enough participants sit beyond it.
+- A slot filled for fewer participants than that is reported as never filled,
+  and one empty for fewer than that as always filled.
 - Identifiers and references report a fill rate and nothing else.
 
 `--show-hidden` prints how many concepts were too small to report, to judge the

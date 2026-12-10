@@ -300,3 +300,47 @@ def test_record_repeated_across_directories_is_counted_once(mapped_dir, tmp_path
     out = tmp_path_factory.mktemp("out") / "profile.json"
     assert main(["--mapped-dir", str(mapped_dir), str(other), "--study", "TEST", "--output", str(out)]) == 0
     assert "counted once: Participant" in capsys.readouterr().out
+
+
+def test_fullest_copy_of_a_repeated_record_is_the_one_kept(tmp_path):
+    """Each consent group has the whole subject table, but only its own participants' values."""
+    people = [f"p{i:02d}" for i in range(40)]
+    first, second = tmp_path / "c1", tmp_path / "c2"
+    for folder, own in ((first, people[:10]), (second, people[10:])):
+        folder.mkdir()
+        write_yaml(folder / "Participant.yaml", [{"id": p} for p in people])
+        write_yaml(
+            folder / "Person.yaml",
+            [
+                {"id": f"person-{p}", "species": "human", **({"vital_status": "ALIVE"} if p in own else {})}
+                for p in people
+            ],
+        )
+
+    person = build_profile([first, second], "TEST", min_cell=MIN_CELL)["entities"]["Person"]["groups"][ALL_RECORDS]
+    assert person["n_records"] == 40
+    assert person["slots"]["vital_status"]["fill"] == 1.0
+
+
+def test_fill_rate_does_not_count_a_few_participants(tmp_path):
+    """A slot nearly nobody fills, or nearly everybody, is reported as none or all."""
+    people = [f"p{i:02d}" for i in range(40)]
+    write_yaml(tmp_path / "Participant.yaml", [{"id": p} for p in people])
+    write_yaml(
+        tmp_path / "Demography.yaml",
+        [
+            {
+                "associated_participant": p,
+                **({"rare": "x"} if i < 3 else {}),
+                **({"common": "y"} if i >= 3 else {}),
+                **({"half": "z"} if i < 20 else {}),
+            }
+            for i, p in enumerate(people)
+        ],
+    )
+    slots = build_profile([tmp_path], "TEST", min_cell=MIN_CELL)["entities"]["Demography"]["groups"][ALL_RECORDS][
+        "slots"
+    ]
+    assert slots["rare"] == {"fill": 0.0}
+    assert slots["common"]["fill"] == 1.0
+    assert slots["half"]["fill"] == 0.5
