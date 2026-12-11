@@ -19,6 +19,7 @@ the measurements it explains) are not preserved.
 """
 
 import argparse
+import copy
 import json
 import random
 import sys
@@ -78,6 +79,11 @@ DEFAULTS = {
     # (`records_per_participant`, otherwise one). `visits` gives the share of a
     # concept's records at each visit, by name: {EXAM 1: 0.6, EXAM 2: 0.4}.
     "universe": None,
+    # Whole records to write as they are, once in each study: {Class: [record,
+    # ...]}, or a file of that. For what a study states about itself and not
+    # about any participant, such as the record of the study, which a profile
+    # has nothing on because it counts participants.
+    "records": None,
     # Formats to write each class in. `parquet` needs the parquet extra.
     "formats": ["jsonl", "tsv"],
     # Participants given each such concept; zero leaves them out.
@@ -971,8 +977,15 @@ def emit_study(study, config, view=None):
     if isinstance(settings["universe"], (str, Path)):
         path = Path(config.get("config_dir", ".")) / settings["universe"]
         settings["universe"] = yaml.safe_load(path.read_text()) or {}
+    if isinstance(settings["records"], (str, Path)):
+        path = Path(config.get("config_dir", ".")) / settings["records"]
+        settings["records"] = yaml.safe_load(path.read_text()) or {}
     emitter = StudyEmitter(study["slug"], profile, settings, view)
     records = emitter.run()
+    allowed = settings["entities"]
+    given = {e: rows for e, rows in (settings["records"] or {}).items() if allowed is None or e in allowed}
+    for entity, rows in given.items():
+        records[entity] = copy.deepcopy(rows) + records.get(entity, [])
     replacements = study.get("replace", {})
     records = {entity: [replace_text(r, replacements) for r in rows] for entity, rows in records.items()}
     provenance = {
@@ -980,6 +993,7 @@ def emit_study(study, config, view=None):
         "from_profile": bool(study.get("profile")),
         "from_schema": sorted(emitter.from_schema),
         "floor_filled": emitter.floor_filled,
+        "given": sorted(given),
     }
     return records, emitter.skipped, provenance
 
@@ -997,7 +1011,7 @@ def write_study(out_dir, slug, records, provenance=None, formats=("jsonl", "tsv"
     """
     mapped = out_dir / slug / "mapped-data"
     mapped.mkdir(parents=True, exist_ok=True)
-    provenance = provenance or {"from_profile": False, "from_schema": [], "floor_filled": {}}
+    provenance = provenance or {"from_profile": False, "from_schema": [], "floor_filled": {}, "given": []}
     (out_dir / slug / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
     for entity, rows in records.items():
         rows = [strip_nulls(row) for row in rows]
@@ -1037,6 +1051,7 @@ def main(argv=None):
         print(study["slug"])
         for entity, rows in sorted(records.items()):
             mark = "  (from the schema)" if entity in provenance["from_schema"] else ""
+            mark = "  (as given)" if entity in provenance["given"] else mark
             print(f"  {entity:28} {len(rows):7} records{mark}")
         for name in provenance["from_schema"]:
             if "." in name:

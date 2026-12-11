@@ -174,6 +174,15 @@ def test_fixed_values_from_the_list_are_set_on_floor_filled_records(profile_dir,
     assert any(note.startswith("Visit.things: nested") for note in notes)
 
 
+def test_given_records_are_written_as_they_are(profile_dir, schema):
+    """A record the configuration gives whole, such as the study's own, is emitted once and named as given."""
+    study = {"id": "study-1", "name": "A study", "period": {"start": "1987"}}
+    records, _, provenance = emit(profile_dir, schema, records={"ResearchStudy": [study]})
+    assert records["ResearchStudy"] == [study]
+    assert provenance["given"] == ["ResearchStudy"]
+    assert "ResearchStudy" not in emit(profile_dir, schema, records={"ResearchStudy": [study]}, entities=["Visit"])[0]
+
+
 def test_hidden_share_is_spread_over_the_values_the_schema_permits(profile_dir, schema):
     """A slot's `other` share is drawn from the enumeration, since the profile names nothing in it."""
     profile = json.loads((profile_dir / "study.json").read_text())
@@ -207,6 +216,7 @@ def test_validate_command_reports_invalid_records(profile_dir, schema, tmp_path,
         "from_profile": True,
         "from_schema": ["Procedure"],
         "floor_filled": {},
+        "given": [],
     }
 
     path = mapped / "SYNTH-Procedure.jsonl"

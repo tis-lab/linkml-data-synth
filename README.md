@@ -183,6 +183,11 @@ none. The synthetic data is the same either way, so its presence says only that
 the study maps it. Each study's `provenance.json` lists the concepts emitted
 this way.
 
+A profile counts participants, so it has nothing on a record that is about no
+participant, such as the record of the study itself. `records` gives such
+records whole, as `{Class: [record, ...]}` or a file of that, and each is
+written once as it is.
+
 ## What synthetic data from a profile is and is not
 
 It matches the profile: prevalence of each concept, slot fill rates, category
