@@ -243,6 +243,120 @@ def test_records_follow_visit_attendance():
     assert 0.28 < at.count("EXAM 2") / len(at) < 0.39
 
 
+def run(profile, **overrides):
+    return StudyEmitter("test", profile, {**DEFAULTS, "participants": 400, "rare_floor": 0, **overrides}).run()
+
+
+def test_records_sit_at_visits_with_an_age_when_the_profile_says_they_all_do():
+    profile = copy.deepcopy(PROFILE)
+    profile["entities"]["Visit"]["groups"]["EXAM 1"]["slots"]["age_at_visit_start"] = {**AGE, "fill": 0.5}
+    condition = profile["entities"]["Condition"]["groups"]["MONDO:0005148"]
+    condition["participant_fraction"] = 0.4
+    condition["slots"]["associated_visit__age_at_visit_start"] = AGE
+    records = run(profile)
+    aged = {v["id"] for v in records["Visit"] if "age_at_visit_start" in v}
+    assert 150 < len(aged) < 250
+    assert 120 < len(records["Condition"]) < 200
+    assert all(c["associated_visit"] in aged for c in records["Condition"])
+
+
+def test_record_sits_at_the_visit_of_a_name_whose_age_suits_it():
+    profile = copy.deepcopy(PROFILE)
+    visit = profile["entities"]["Visit"]["groups"]["EXAM 1"]
+    visit["records_per_participant"] = {"fill": 1.0, "kind": "categorical", "values": {"20": 1.0}, "other": 0.0}
+    late = {**AGE, "mean": 24000.0, "quantiles": {"p25": 23500.0, "p50": 24000.0, "p75": 24500.0}}
+    profile["entities"]["Condition"]["groups"]["MONDO:0005148"]["slots"]["associated_visit__age_at_visit_start"] = late
+    records = run(profile, rho=0.0)
+    ages = {v["id"]: v["age_at_visit_start"] for v in records["Visit"]}
+    assert len(ages) == 8000
+    at = [ages[c["associated_visit"]] for c in records["Condition"]]
+    assert sum(at) / len(at) > 22500
+
+
+def test_concept_recorded_partly_at_no_named_visit_reaches_people_who_attended_none():
+    profile = copy.deepcopy(PROFILE)
+    profile["entities"]["Visit"]["groups"]["EXAM 1"]["participant_fraction"] = 0.5
+    condition = profile["entities"]["Condition"]["groups"]["MONDO:0005148"]
+    condition["participant_fraction"] = 0.9
+    condition["slots"]["associated_visit__name"] = {**AT_EXAM_1, "fill": 0.5}
+    records = run(profile)
+    assert 330 < len({c["associated_participant"] for c in records["Condition"]}) < 390
+
+
+def test_slots_filled_equally_often_are_filled_together():
+    profile = copy.deepcopy(PROFILE)
+    slots = profile["entities"]["Condition"]["groups"]["MONDO:0005148"]["slots"]
+    slots["age_at_condition_start"] = {**AGE, "fill": 0.5}
+    slots["age_at_condition_end"] = {**AGE, "fill": 0.5}
+    records = run(profile)["Condition"]
+    assert all(("age_at_condition_start" in c) == ("age_at_condition_end" in c) for c in records)
+    assert 0.4 < sum("age_at_condition_start" in c for c in records) / len(records) < 0.6
+
+
+def test_reference_to_a_record_that_is_not_emitted_is_still_filled():
+    profile = copy.deepcopy(PROFILE)
+    slots = profile["entities"]["Condition"]["groups"]["MONDO:0005148"]["slots"]
+    slots["associated_evidence"] = {"fill": 1.0, "kind": "reference", "multivalued": True}
+    records = run(profile)["Condition"]
+    assert all(isinstance(c["associated_evidence"], list) and len(c["associated_evidence"]) == 1 for c in records)
+
+
+def test_parent_can_hold_no_nested_objects():
+    profile = copy.deepcopy(PROFILE)
+    parent = profile["entities"]["MeasurementObservationSet"]["groups"]["_all"]["slots"]
+    del parent["observations__groups"]
+    parent["observations"] = {"fill": 1.0, "kind": "categorical", "values": {"0": 0.5, "2": 0.5}, "other": 0.0}
+    sets = run(profile)["MeasurementObservationSet"]
+    empty = sum(s["observations"] == [] for s in sets)
+    assert 150 < empty < 250
+    assert all(len(s["observations"]) in (0, 2) for s in sets)
+
+
+def test_nested_objects_follow_the_visits_they_are_recorded_at():
+    profile = copy.deepcopy(PROFILE)
+    entities = profile["entities"]
+    entities["Visit"]["groups"]["EXAM 2"] = copy.deepcopy(entities["Visit"]["groups"]["EXAM 1"])
+    parent = entities["MeasurementObservationSet"]["groups"]["_all"]
+    parent["records_per_participant"] = {"fill": 1.0, "kind": "categorical", "values": {"2": 1.0}, "other": 0.0}
+    both = {"fill": 1.0, "kind": "categorical", "values": {"EXAM 1": 0.5, "EXAM 2": 0.5}, "other": 0.0}
+    parent["slots"]["associated_visit__name"] = both
+    parent["slots"]["observations__groups"]["values"] = {"OMOP:4152194": 0.5, "OMOP:4154790": 0.5}
+    children = entities["MeasurementObservationSet.observations"]["groups"]
+    children["OMOP:4152194"]["slots"] = {**OBSERVATION_SLOTS, "associated_visit__name": AT_EXAM_1}
+    at_exam_2 = {"fill": 1.0, "kind": "categorical", "values": {"EXAM 2": 1.0}, "other": 0.0}
+    children["OMOP:4154790"]["slots"] = {**OBSERVATION_SLOTS, "associated_visit__name": at_exam_2}
+    records = run(profile)
+    by_visit = {v["id"]: v["name"] for v in records["Visit"]}
+    expected = {"EXAM 1": "OMOP:4152194", "EXAM 2": "OMOP:4154790"}
+    sets = records["MeasurementObservationSet"]
+    assert len(sets) == 800
+    assert all(
+        [o["observation_type"] for o in s["observations"]] == [expected[by_visit[s["associated_visit"]]]] for s in sets
+    )
+
+
+def test_compare_allows_for_a_fill_rate_the_synthetic_profile_hides():
+    reference = {"entities": {"Condition": copy.deepcopy(PROFILE["entities"]["Condition"])}}
+    reference["entities"]["Condition"]["groups"]["MONDO:0005148"]["slots"]["condition_provenance"]["fill"] = 0.85
+    small = copy.deepcopy(reference)
+    small.update(n_participants=300, disclosure={"min_cell": 21})
+    group = small["entities"]["Condition"]["groups"]["MONDO:0005148"]
+    group["slots"]["condition_provenance"]["fill"] = 1.0
+
+    # 15% of 100 participants is 15, too few for the profile to say the slot is ever empty.
+    assert compare(reference, small) == (1, [], 0)
+    group.update(n_participants=1000, n_records=1000)
+    assert compare(reference, small)[1] == ["Condition [MONDO:0005148] condition_provenance: fill 0.85 vs 1.0"]
+
+
+def test_compare_caps_a_participant_share_at_everyone():
+    reference = {"entities": {"Condition": copy.deepcopy(PROFILE["entities"]["Condition"])}}
+    reference["entities"]["Condition"]["groups"]["MONDO:0005148"]["participant_fraction"] = 1.29
+    everyone = copy.deepcopy(reference)
+    everyone["entities"]["Condition"]["groups"]["MONDO:0005148"]["participant_fraction"] = 1.0
+    assert compare(reference, everyone) == (1, [], 0)
+
+
 def test_compare_accepts_a_match_and_reports_a_drift():
     reference = {"entities": {"Condition": PROFILE["entities"]["Condition"]}}
     assert compare(reference, copy.deepcopy(reference)) == (1, [], 0)

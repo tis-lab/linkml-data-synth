@@ -189,7 +189,14 @@ It matches the profile: prevalence of each concept, slot fill rates, category
 shares, numeric distributions, which visits records fall on, and which nested
 objects occur together. A participant's repeated measures resemble each other.
 
-It does not preserve what a profile does not record. Slots are drawn
+A few things the profile implies without stating are followed too. Slots filled
+equally often are filled together, as an end date is with its start date. When
+every record of a concept sits at a visit that has an age, only such visits are
+used. When a visit name covers many Visit records, a record sits at the one
+whose age suits the concept. A nested object is put in the parent recorded at a
+visit where that kind of object occurs.
+
+It does not preserve what a profile does not record. Slot values are drawn
 independently within a record, so a diagnosis does not shift the measurements
 it explains, and a participant's status for a condition can differ between
 visits. Concepts the profile does not describe are given to a fixed small
