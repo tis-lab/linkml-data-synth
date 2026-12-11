@@ -1002,17 +1002,18 @@ def write_study(out_dir, slug, records, provenance=None, formats=("jsonl", "tsv"
     """
     Write each top-level entity in the formats asked for, laid out as dm-bip lays out mapped output.
 
-    A study's records go in `mapped-data/`, one file per class and format, named
-    for the class with the prefix that marks them synthetic: dm-bip's own
+    A study's records go in `SYNTH-<slug>/mapped-data/`, one file per class and
+    format, named for the class with the prefix that marks them synthetic: dm-bip's own
     naming with a mapping prefix set. Records are written the way linkml-map
     writes them, so anything that reads real mapped output reads these. Beside
     them, `provenance.json` names what did not come from the profile, so
     nobody mistakes it for a description of the real study.
     """
-    mapped = out_dir / slug / "mapped-data"
+    study_dir = out_dir / f"{FILE_PREFIX}-{slug}"
+    mapped = study_dir / "mapped-data"
     mapped.mkdir(parents=True, exist_ok=True)
     provenance = provenance or {"from_profile": False, "from_schema": [], "floor_filled": {}, "given": []}
-    (out_dir / slug / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
+    (study_dir / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
     for entity, rows in records.items():
         rows = [strip_nulls(row) for row in rows]
         base = mapped / f"{FILE_PREFIX}-{entity}"
