@@ -199,7 +199,27 @@ equally often are filled together, as an end date is with its start date. When
 every record of a concept sits at a visit that has an age, only such visits are
 used. When a visit name covers many Visit records, a record sits at the one
 whose age suits the concept. A nested object is put in the parent recorded at a
-visit where that kind of object occurs.
+visit where that kind of object occurs. The objects nested in one record draw
+together: a slot of the same name is filled in all of them or none where it is
+filled as often, and each takes the value in the same place among its own, so
+the two readings of one blood pressure share a method where the profile gives
+both the same ones.
+
+Slots that one participant's records must agree on are named in the
+configuration, since a profile does not say which they are. For ages:
+
+```yaml
+coordinate:
+  - slots: ["*.age_at_*"]
+    follows: age_at_visit_start
+```
+
+A participant keeps one standing for every slot an entry names, so someone old
+at one visit is old at the next and their visits come in the order of the
+visits' typical ages. With `follows`, a record at a visit also takes the value
+standing where its visit's does among the group's records, so what is recorded
+at a later visit has a later age, and the slot keeps the distribution the
+profile gives it.
 
 It does not preserve what a profile does not record. Slot values are drawn
 independently within a record, so a diagnosis does not shift the measurements

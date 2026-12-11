@@ -20,6 +20,7 @@ the measurements it explains) are not preserved.
 
 import argparse
 import copy
+import fnmatch
 import json
 import random
 import sys
@@ -61,6 +62,14 @@ DEFAULTS = {
     "profiles": "profiles",
     # How strongly one participant's repeated values of the same thing agree.
     "rho": 0.7,
+    # Numeric slots that one participant's records must agree on, such as
+    # ages. Each entry names `slots`, as patterns of Class.slot: a participant
+    # keeps one standing for all of them, so someone old at one visit is old at
+    # the next. With `follows`, a slot of the Visit class, a record at a visit
+    # also takes the value that stands where its visit's does, so what is
+    # recorded at a later visit has a later age:
+    #   - {slots: ["*.age_at_*"], follows: age_at_visit_start}
+    "coordinate": [],
     # Concepts each class can carry, from a public source such as the study's
     # mapping specifications: {Class: [concept, ...]}, or {Class: {concept:
     # {slot: value}}} to also give slots the fixed values the study maps for
@@ -281,6 +290,13 @@ def draw_count(rng, profile, least=1):
     return max(least, int(coerce(values[0]))) if values else 1
 
 
+def get_path(record, name):
+    """Read a flattened `parent__child` slot from a nested record."""
+    for part in name.split(SEP):
+        record = record.get(part) if isinstance(record, dict) else None
+    return record
+
+
 def set_path(record, name, value):
     """Set a flattened `parent__child` slot as a nested value."""
     *parents, leaf = name.split(SEP)
@@ -310,6 +326,9 @@ class StudyEmitter:
         self.universe = config["universe"] or {}
         # Which nested objects each of a participant's next records holds.
         self.combinations = {}
+        self.coordination, self.standings = {}, {}
+        # The value of each slot that others follow, by Visit record.
+        self.followed = {entry["follows"]: {} for entry in config["coordinate"] if entry.get("follows")}
         self.drawer = SchemaDrawer(view, self.rng, config) if view else None
         self.added = {}
         for name in config["add_slots"] if view else []:
@@ -326,19 +345,100 @@ class StudyEmitter:
         allowed = self.config["entities"]
         return entity in self.entities and (allowed is None or entity.split(".")[0] in allowed)
 
-    def numeric(self, participant, key, profile):
+    def numeric(self, participant, key, profile, alone=False):
         """
         Draw a numeric value that agrees with the participant's other values of it.
 
         Each participant has a fixed standing for each measure; a record's value
         is that standing plus independent noise. The mix keeps the overall
         distribution exactly as profiled while making repeated measures of one
-        person resemble each other, as they do in real data.
+        person resemble each other, as they do in real data. The only record a
+        participant has of something (`alone`) takes their standing as it is,
+        which is the same distribution with nothing to differ from.
         """
-        rho = self.config["rho"]
-        standing = participant.latent.setdefault(key, self.rng.gauss(0, 1))
+        rho = 1 if alone else self.config["rho"]
+        standing = participant.latent.get(key)
+        if standing is None:
+            standing = participant.latent[key] = self.rng.gauss(0, 1)
         z = rho * standing + (1 - rho**2) ** 0.5 * self.rng.gauss(0, 1)
         return quantile_function(profile)(NORMAL.cdf(z))
+
+    def coordinated(self, entity, name):
+        """Return which `coordinate` entry a slot belongs to, or None."""
+        found = self.coordination.get((entity, name), False)
+        if found is False:
+            found = None
+            for index, entry in enumerate(self.config["coordinate"]):
+                if any(fnmatch.fnmatchcase(f"{entity}.{name}", pattern) for pattern in entry["slots"]):
+                    found = index
+                    break
+            self.coordination[(entity, name)] = found
+        return found
+
+    def shared_standing(self, participant, index):
+        """
+        Return the one standing a participant keeps for an entry's slots.
+
+        Standings are spread evenly over the study and not drawn one by one,
+        so a visit everyone attends has the ages the profile gives it.
+        """
+        if index not in self.standings:
+            count = self.config["participants"]
+            places = self.rng.sample(range(count), count)
+            self.standings[index] = [NORMAL.inv_cdf((place + 0.5) / count) for place in places]
+        key = ("coordinate", index)
+        if key not in participant.latent:
+            participant.latent[key] = self.standings[index][participant.index % len(self.standings[index])]
+        return key
+
+    def agree(self, entity, child, sets):
+        """
+        Make the objects nested in one record agree on a slot that follows the visit's.
+
+        They were recorded together, so they have one age. Each kind of object
+        is put in order among its own kind, which can leave two kinds in one
+        record a little apart; they all take the first one's value.
+        """
+        names = {name for group in child["groups"].values() for name in group["slots"]}
+        follows = [
+            name
+            for name in names
+            if self.coordinated(entity, name) is not None
+            and self.config["coordinate"][self.coordinated(entity, name)].get("follows")
+        ]
+        for items in sets:
+            for name in follows:
+                held = [item for item in items if get_path(item, name) is not None]
+                for item in held[1:]:
+                    set_path(item, name, get_path(held[0], name))
+
+    def follow(self, entity, group, records):
+        """
+        Give a group's records at visits the values that stand where their visits' do.
+
+        For a slot that follows one of the visit's, the records are put in
+        order of their visits' values and take the slot's values in that
+        order. The slot keeps the distribution the profile gives it, whatever
+        visits the records fell on, and two records at one visit agree.
+        """
+        for name, profile in group["slots"].items():
+            index = self.coordinated(entity, name)
+            follows = self.config["coordinate"][index].get("follows") if index is not None else None
+            if not follows or profile.get("kind") != "numeric":
+                continue
+            seen = self.followed.get(follows, {})
+            placed = [(seen[v], v, r) for r, v in records if v in seen and get_path(r, name) is not None]
+            placed.sort(key=lambda item: item[:2])
+            value_at = quantile_function(profile)
+            start = 0
+            while start < len(placed):
+                end = start
+                while end < len(placed) and placed[end][1] == placed[start][1]:
+                    end += 1
+                value = value_at((start + end) / 2 / len(placed))
+                for _, _, record in placed[start:end]:
+                    set_path(record, name, value)
+                start = end
 
     def reference(self, entity, name, participant, visit_id, record_id):
         """Resolve an identifier or reference slot, or None if it points nowhere we emit."""
@@ -356,8 +456,17 @@ class StudyEmitter:
         # the slot is still filled as often as the profile says.
         return known[leaf] if leaf in known else new_id(record_id, name)
 
-    def build(self, entity, slots, participant, visit_id=None, record_id=None, key=None):
-        """Draw one record of an entity from a group's slot profiles."""
+    def build(self, entity, slots, participant, visit_id=None, record_id=None, key=None, alone=False, shared=None):
+        """
+        Draw one record of an entity from a group's slot profiles.
+
+        `alone` says it is the participant's only record of the group. `shared`
+        is what the objects nested beside this one draw with: a slot of the same
+        name is filled in all of them or none where it is filled as often, and
+        takes the value that stands in the same place among each one's values.
+        So the two readings of one blood pressure have one method and position
+        when the profile gives both the same ones.
+        """
         self.counter += 1
         record_id = record_id or new_id(self.slug, entity, self.counter)
         record = {}
@@ -382,29 +491,41 @@ class StudyEmitter:
                     record[name] = new_id(record_id, "visit")
                 continue
             fill = profile.get("fill", 1)
-            if together.setdefault(fill, self.rng.random()) >= fill:
+            chance = together.setdefault(fill, self.rng.random())
+            if shared is not None:
+                chance = together[fill] = shared.setdefault(("fill", name), chance)
+            if chance >= fill:
                 continue
+            same = (name, json.dumps(profile, sort_keys=True))
             if f"{entity}.{name}" in self.entities:
-                value = self.children(entity, name, slots, participant, visit_id, record_id)
+                value = self.children(entity, name, slots, participant, visit_id, record_id, alone)
             elif kind == "reference":
                 value = self.reference(entity, name, participant, visit_id, record_id)
                 if profile.get("multivalued") and value is not None and not isinstance(value, list):
                     value = [value]
+            elif shared is not None and same in shared:
+                value = copy.deepcopy(shared[same])
+            elif kind == "numeric" and self.coordinated(entity, name) is not None:
+                standing = self.shared_standing(participant, self.coordinated(entity, name))
+                value = self.numeric(participant, standing, profile, alone)
             elif kind == "numeric":
-                value = self.numeric(participant, (entity, key, name), profile)
+                value = self.numeric(participant, (entity, key, name), profile, alone)
             else:
                 hidden = self.drawer.unnamed(entity, name, profile) if self.drawer else ()
                 # A profile's categories are all text; the schema says which stay so.
                 text = self.drawer is not None and self.drawer.is_text(entity, name)
-                values = [v if text else coerce(v) for v in pick(self.rng, profile, hidden=hidden)]
+                rng = self.rng if shared is None else random.Random(f"{shared['seed']}/{name}")
+                values = [v if text else coerce(v) for v in pick(rng, profile, hidden=hidden)]
                 value = (values if profile.get("multivalued") else values[0]) if values else None
+            if shared is not None and kind == "numeric":
+                shared.setdefault(same, value)
             # A real record can hold a list with nothing in it, and the profile
             # counts those, so an empty list of nested objects is kept.
             if value is not None and (value != [] or f"{entity}.{name}" in self.entities):
                 set_path(record, name, value)
         return record
 
-    def children(self, entity, name, slots, participant, visit_id, parent_id):
+    def children(self, entity, name, slots, participant, visit_id, parent_id, alone=False):
         """Draw the nested objects a parent record holds in one slot."""
         child_entity = f"{entity}.{name}"
         child = self.entities[child_entity]
@@ -422,10 +543,17 @@ class StudyEmitter:
             keys = self.rng.choices(list(groups), weights=weights, k=count)
 
         items = []
+        # What objects of different kinds share. A kind that is there twice has
+        # two readings, and the second of each kind shares with the other seconds.
+        pools, seen = {}, {}
         for order, key in enumerate(keys, start=1):
             if key in self.excluded_concepts:
                 continue
-            item = self.build(child_entity, groups[key]["slots"], participant, visit_id, key=key)
+            seen[key] = seen.get(key, 0) + 1
+            shared = pools.setdefault(seen[key], {"seed": self.rng.random()})
+            item = self.build(
+                child_entity, groups[key]["slots"], participant, visit_id, key=key, alone=alone, shared=shared
+            )
             if child["group_by"] and key not in (ALL_RECORDS, MISSING_GROUP):
                 item[child["group_by"]] = coerce(key) if child["group_by"] != "name" else key
             if "order" in item:
@@ -520,6 +648,7 @@ class StudyEmitter:
         attendance = self.attendance(slots, members, at)
         ages = slots.get(f"{VISIT_JOIN}age_at_visit_start")
         nested = [name[: -len(GROUPS_SUFFIX)] for name in slots if name.endswith(GROUPS_SUFFIX)]
+        placed = []
         for participant in members:
             sites = self.place(group, participant, attendance, at)
             plans = {name: self.match(entity, name, slots, sites) for name in nested}
@@ -533,7 +662,7 @@ class StudyEmitter:
                     record_id = participant.id
                 elif entity == "Person":
                     record_id = participant.person_id
-                record = self.build(entity, slots, participant, visit_id, record_id, key)
+                record = self.build(entity, slots, participant, visit_id, record_id, key, alone=len(sites) == 1)
                 if group_by and key not in (ALL_RECORDS, MISSING_GROUP):
                     record[group_by] = key
                 for slot in self.added.get(entity, []):
@@ -543,9 +672,27 @@ class StudyEmitter:
                 if entity == "Visit" and record.get("id"):
                     participant.visits.setdefault(key, record["id"])
                     participant.attended.setdefault(key, []).append((record["id"], record.get("age_at_visit_start")))
+                    for slot in self.followed:
+                        if record.get(slot) is not None:
+                            self.followed[slot][record["id"]] = record[slot]
                 out.append(record)
+                placed.append((record, visit_id))
         for name in nested:
             self.combinations.pop((entity, name), None)
+        if self.followed and entity != "Visit":
+            self.follow(entity, group, placed)
+            for name in slots:
+                child = self.entities.get(f"{entity}.{name}")
+                kinds = {}
+                for record, visit_id in placed if child else []:
+                    for item in record.get(name) or []:
+                        kind = str(item.get(child["group_by"])) if child["group_by"] else ALL_RECORDS
+                        kinds.setdefault(kind, []).append((item, visit_id))
+                for kind, items in kinds.items():
+                    if kind in child["groups"]:
+                        self.follow(f"{entity}.{name}", child["groups"][kind], items)
+                if child:
+                    self.agree(f"{entity}.{name}", child, [record.get(name) or [] for record, _ in placed])
 
     def match(self, entity, name, slots, sites):
         """

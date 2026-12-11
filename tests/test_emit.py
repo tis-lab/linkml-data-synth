@@ -488,3 +488,61 @@ def test_parquet_has_a_column_for_a_slot_first_filled_late_in_the_file(tmp_path)
     assert [path.name for path in mapped.iterdir()] == ["SYNTH-Condition.parquet"]
     table = duckdb.read_parquet(str(mapped / "SYNTH-Condition.parquet"))
     assert table.filter("note IS NOT NULL").fetchall() == [("last", "late")]
+
+
+AGES = [{"slots": ["*.age_at_*"], "follows": "age_at_visit_start"}]
+VISIT_SLOTS = {"id": REFERENCE, "associated_participant": REFERENCE}
+
+
+def two_exams():
+    """A profile where everyone attends two exams, the second about three years after the first."""
+    profile = copy.deepcopy(PROFILE)
+    later = {**AGE, "mean": 21000.0, "quantiles": {"p25": 19000.0, "p50": 21000.0, "p75": 23000.0}}
+    profile["entities"]["Visit"]["groups"] = {
+        "EXAM 1": group(1.0, {**VISIT_SLOTS, "age_at_visit_start": AGE}),
+        "EXAM 2": group(1.0, {**VISIT_SLOTS, "age_at_visit_start": later}),
+    }
+    return profile
+
+
+def test_coordinated_ages_put_a_participants_visits_in_order():
+    """With one standing for every age, nobody is younger at the later exam; without it many are."""
+
+    def younger_later(**overrides):
+        ages = {}
+        for visit in run(two_exams(), **overrides)["Visit"]:
+            ages.setdefault(visit["associated_participant"], {})[visit["name"]] = visit["age_at_visit_start"]
+        return sum(seen["EXAM 2"] < seen["EXAM 1"] for seen in ages.values())
+
+    assert younger_later() > 100
+    assert younger_later(coordinate=AGES) == 0
+
+
+def test_age_in_a_record_follows_the_age_of_its_visit():
+    """A record at an older participant's visit has the later age, and the slot keeps its own distribution."""
+    profile = two_exams()
+    onset = {**AGE, "mean": 15000.0, "quantiles": {"p25": 13000.0, "p50": 15000.0, "p75": 17000.0}}
+    condition = profile["entities"]["Condition"]["groups"]["MONDO:0005148"]
+    condition["slots"]["age_at_condition_start"] = onset
+    records = run(profile, coordinate=AGES)
+    visit_age = {v["id"]: v["age_at_visit_start"] for v in records["Visit"]}
+    pairs = sorted((visit_age[c["associated_visit"]], c["age_at_condition_start"]) for c in records["Condition"])
+    assert [onset for _, onset in pairs] == sorted(onset for _, onset in pairs)
+    onsets = sorted(onset for _, onset in pairs)
+    assert abs(onsets[len(onsets) // 2] - 15000) < 300
+
+
+def test_nested_objects_in_one_record_agree_where_the_profile_describes_them_alike():
+    """The two readings of a set share a method, a missing value and an age, as readings taken together do."""
+    profile = copy.deepcopy(PROFILE)
+    method = {"fill": 0.6, "kind": "categorical", "values": {"seated": 0.5, "supine": 0.5}, "other": 0.0}
+    for slots in (g["slots"] for g in profile["entities"]["MeasurementObservationSet.observations"]["groups"].values()):
+        slots["method_type"] = method
+        slots["age_at_observation"] = AGE
+    alike = 0
+    for record in run(profile, coordinate=AGES)["MeasurementObservationSet"]:
+        first, second = record["observations"]
+        assert first.get("method_type") == second.get("method_type")
+        assert first["age_at_observation"] == second["age_at_observation"]
+        alike += "method_type" in first
+    assert 0.5 < alike / 400 < 0.7
