@@ -119,7 +119,7 @@ def test_synthetic_study_matches_the_profile_it_was_drawn_from(tmp_path):
     out = tmp_path / "out"
     assert cli.main(["emit", "--config", str(config), "--out", str(out)]) == 0
 
-    mapped = out / "synthetic" / "mapped-data"
+    mapped = out / "SYNTH-synthetic" / "mapped-data"
     emitted = mapped / f"{FILE_PREFIX}-Condition.jsonl"
     text = emitted.read_text() + (mapped / f"{FILE_PREFIX}-Participant.jsonl").read_text()
     assert "REAL" not in text and "Real Study" not in text

@@ -209,7 +209,7 @@ def test_validate_command_reports_invalid_records(profile_dir, schema, tmp_path,
     """The command passes on what was emitted and names the kind of problem when a record is wrong."""
     records, _, provenance = emit(profile_dir, schema, entities=["Participant", "Visit", "Condition", "Procedure"])
     write_study(tmp_path / "out", "study_one", records, provenance)
-    mapped = tmp_path / "out" / "study_one" / "mapped-data"
+    mapped = tmp_path / "out" / "SYNTH-study_one" / "mapped-data"
     arguments = ["--schema", str(schema), "--mapped-dir", str(mapped), "--prefix", "SYNTH"]
     assert main(arguments) == 0
     assert json.loads((mapped.parent / "provenance.json").read_text()) == {

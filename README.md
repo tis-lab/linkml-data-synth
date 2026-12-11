@@ -39,7 +39,7 @@ linkml-data-synth profile --mapped-dir path/to/mapped-data --study MyStudy --out
 linkml-data-synth emit --config corpus.yaml --out output/
 
 # Check the result
-linkml-data-synth profile --mapped-dir output/study_one/mapped-data --study study_one \
+linkml-data-synth profile --mapped-dir output/SYNTH-study_one/mapped-data --study study_one \
     --prefix SYNTH --output study_one_profile.json
 linkml-data-synth compare mystudy_profile.json study_one_profile.json --config corpus.yaml --study study_one
 ```
@@ -50,7 +50,7 @@ them, and accepts several directories to pool. A record that appears in more
 than one of them, with the same id and participant, is counted once, keeping
 the copy with the most slots filled: dbGaP repeats a study's subject table in
 every consent group, with a participant's values only in their own. `emit` writes each
-class as `SYNTH-<Class>.jsonl` and `SYNTH-<Class>.tsv` under `mapped-data/`,
+class as `SYNTH-<Class>.jsonl` and `SYNTH-<Class>.tsv` under `SYNTH-<slug>/mapped-data/`,
 the layout and formats dm-bip gives mapped output, with a prefix that marks the
 files synthetic. Add `parquet` to `formats` in the configuration, with the
 `parquet` extra installed, to write Parquet as well. See [`examples/corpus.yaml`](examples/corpus.yaml) for the configuration:
@@ -69,7 +69,7 @@ A profile can only describe what the real data holds. With the `schema` extra
 
 ```bash
 # Check emitted records, or real mapped output, against the model
-linkml-data-synth validate --schema model.yaml --mapped-dir output/study_one/mapped-data \
+linkml-data-synth validate --schema model.yaml --mapped-dir output/SYNTH-study_one/mapped-data \
     --prefix SYNTH
 
 # Draw classes and slots no profile describes

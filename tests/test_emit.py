@@ -463,7 +463,7 @@ def test_study_is_written_as_dm_bip_writes_mapped_output(tmp_path):
         ]
     }
     write_study(tmp_path, "study_one", records, formats=["jsonl", "tsv", "parquet"])
-    mapped = tmp_path / "study_one" / "mapped-data"
+    mapped = tmp_path / "SYNTH-study_one" / "mapped-data"
     assert sorted(path.name for path in mapped.iterdir()) == [
         "SYNTH-Condition.jsonl",
         "SYNTH-Condition.parquet",
@@ -484,7 +484,7 @@ def test_study_is_written_as_dm_bip_writes_mapped_output(tmp_path):
 def test_parquet_has_a_column_for_a_slot_first_filled_late_in_the_file(tmp_path):
     records = {"Condition": [{"id": f"c{i}"} for i in range(25000)] + [{"id": "last", "note": "late"}]}
     write_study(tmp_path, "study_one", records, formats=["parquet"])
-    mapped = tmp_path / "study_one" / "mapped-data"
+    mapped = tmp_path / "SYNTH-study_one" / "mapped-data"
     assert [path.name for path in mapped.iterdir()] == ["SYNTH-Condition.parquet"]
     table = duckdb.read_parquet(str(mapped / "SYNTH-Condition.parquet"))
     assert table.filter("note IS NOT NULL").fetchall() == [("last", "late")]
