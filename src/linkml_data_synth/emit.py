@@ -51,7 +51,7 @@ STRUCTURAL = ("Participant", "Person", "Visit")
 SINGLETONS = ("ResearchStudy",)
 
 # Keys of a listed concept that describe the concept and are not slots.
-CONCEPT_SETTINGS = ("participant_fraction", "records_per_participant", "visits")
+CONCEPT_SETTINGS = ("participant_fraction", "records_per_participant", "visits", "together")
 
 # Every file is named so it cannot be mistaken for mapped output of real data.
 FILE_PREFIX = "SYNTH"
@@ -375,6 +375,17 @@ class StudyEmitter:
             self.coordination[(entity, name)] = found
         return found
 
+    def kept(self, participant, entity, name):
+        """
+        Return what a participant draws a coordinated category with.
+
+        It gives the same draw every time, so the participant has one value
+        wherever the values to choose from are the same: one sex in every
+        record that states it.
+        """
+        entry = self.coordinated(entity, name)
+        return random.Random(f"{self.config['seed']}/{self.slug}/{participant.index}/{entry}/{name}")
+
     def shared_standing(self, participant, index):
         """
         Return the one standing a participant keeps for an entry's slots.
@@ -515,6 +526,8 @@ class StudyEmitter:
                 # A profile's categories are all text; the schema says which stay so.
                 text = self.drawer is not None and self.drawer.is_text(entity, name)
                 rng = self.rng if shared is None else random.Random(f"{shared['seed']}/{name}")
+                if self.coordinated(entity, name) is not None:
+                    rng = self.kept(participant, entity, name)
                 values = [v if text else coerce(v) for v in pick(rng, profile, hidden=hidden)]
                 value = (values if profile.get("multivalued") else values[0]) if values else None
             if shared is not None and kind == "numeric":
@@ -829,7 +842,11 @@ class StudyEmitter:
         if not missing or not (floor or self.model_only):
             return
         group_by = profile["group_by"] or (self.drawer.concept_slot(entity) if use_schema else None)
-        if not group_by or not (use_schema or profile["groups"]):
+        described = use_schema and self.model_only
+        if use_schema and not group_by and not described:
+            # A class with no concept is listed for a study with no profile; a profile describes it already.
+            return
+        if not (group_by or described) or not (use_schema or profile["groups"]):
             self.skipped.append(f"{entity}: {len(missing)} concepts not in the profile, and nothing to draw them from")
             return
 
@@ -861,7 +878,9 @@ class StudyEmitter:
             for participant in [] if borrowed else members:
                 for visit_id in self.sited(participant, each, shares, attendance):
                     self.counter += 1
-                    given = {group_by: held[key], **{name: None for name in values if SEP not in name}}
+                    given = {name: None for name in values if SEP not in name}
+                    if group_by:
+                        given[group_by] = held[key]
                     if visit_id and has_visit:
                         given["associated_visit"] = visit_id
                     record_id = new_id(self.slug, entity, self.counter)
@@ -870,27 +889,97 @@ class StudyEmitter:
                         participant.visits.setdefault(key, record_id)
                     out.append({name: value for name, value in record.items() if value is not None})
             for record in out[start:]:
-                owner = by_id.get(record.get("associated_participant"))
-                for name, value in values.items():
-                    if f"{entity}.{name}" in self.excluded_slots:
-                        continue
-                    if isinstance(value, dict) and "shares" in value:
-                        shares = value["shares"]
-                        value = self.rng.choices(list(shares), weights=list(shares.values()))[0]
-                    elif isinstance(value, dict):
-                        standing = owner.latent.setdefault((entity, key, name), self.rng.gauss(0, 1)) if owner else None
-                        value = draw_prior(self.rng, value, standing, self.config["rho"])
-                        if value is None:
-                            continue
-                    elif isinstance(value, list):
-                        value = self.rng.choice(value)
-                    if use_schema and SEP not in name:
-                        value = self.drawer.fit(entity, name, value)
-                    set_path(record, name, value)
+                self.state(entity, key, record, values, by_id.get(record.get("associated_participant")))
+                if use_schema:
+                    self.drawer.shape(entity, record)
         self.floor_filled[entity] = sorted(missing)
         self.skipped.extend(sorted(unfit))
         if borrowed:
             self.skipped.append(f"{entity}: {len(missing)} concepts drawn with the shape of the most common one")
+
+    def state(self, entity, key, record, values, owner, class_name=None):
+        """Set on one record the slots a list fixes or describes for its concept."""
+        class_name = class_name or entity
+        for name, value in values.items():
+            if f"{entity}.{name}" in self.excluded_slots:
+                continue
+            if isinstance(value, dict) and "shares" in value:
+                shares = value["shares"]
+                rng = (
+                    self.kept(owner, entity, name) if owner and self.coordinated(entity, name) is not None else self.rng
+                )
+                value = rng.choices(list(shares), weights=list(shares.values()))[0]
+            elif isinstance(value, dict):
+                standing = owner.latent.setdefault((entity, key, name), self.rng.gauss(0, 1)) if owner else None
+                value = draw_prior(self.rng, value, standing, self.config["rho"])
+                if value is None:
+                    continue
+            elif isinstance(value, list):
+                value = self.rng.choice(value)
+            if self.drawer and self.drawer.has_class(class_name) and SEP not in name:
+                value = self.drawer.fit(class_name, name, value)
+            set_path(record, name, value)
+
+    def fill_nested(self, entity, keys, participants):
+        """
+        Emit the concepts a list gives for the objects nested in a class, for a study with no profile.
+
+        Concepts that name each other under `together` share one parent
+        record, as the two readings of a blood pressure do. How many
+        participants have the set, how often and at which visits are taken
+        from the concept that is most common.
+        """
+        parent, slot_name = entity.split(".", 1)
+        slot = self.drawer.slot(parent, slot_name) if self.drawer.has_class(parent) else None
+        child = slot.range if slot is not None else None
+        group_by = self.drawer.concept_slot(child) if child and self.drawer.has_class(child) else None
+        if not group_by:
+            self.skipped.append(f"{entity}: nested, and the schema does not say what it holds")
+            return
+        sets, unfit = {}, set()
+        for key in keys:
+            stated = keys[key] or {}
+            sets.setdefault(tuple(str(k) for k in stated.get("together") or [key]), []).append((str(key), stated))
+        out = self.records.setdefault(parent, [])
+        has_visit = self.drawer.slot(parent, "associated_visit") is not None
+        for together in sets.values():
+            together = [(key, stated) for key, stated in together if key not in self.excluded_concepts]
+            if not together:
+                continue
+            lead = max((stated for _, stated in together), key=lambda s: s.get("participant_fraction", 0))
+            share = lead.get("participant_fraction", self.config["schema_fraction"])
+            each = lead.get("records_per_participant", 1)
+            shares = lead.get("visits") or {}
+            members = [p for p in participants if self.rng.random() < share]
+            attendance = {name: sum(name in p.visits for p in members) / len(members) for name in shares if members}
+            fixed = {
+                key: self.permitted(
+                    child, {n: v for n, v in stated.items() if n not in CONCEPT_SETTINGS and n != group_by}, unfit
+                )
+                for key, stated in together
+            }
+            for participant in members:
+                for visit_id in self.sited(participant, each, shares, attendance):
+                    self.counter += 1
+                    record_id = new_id(self.slug, parent, self.counter)
+                    nested = []
+                    for index, (key, _) in enumerate(together):
+                        given = {group_by: self.drawer.concept(child, key)}
+                        given.update({name: None for name in fixed[key] if SEP not in name})
+                        if visit_id and self.drawer.slot(child, "associated_visit") is not None:
+                            given["associated_visit"] = visit_id
+                        inner_id = new_id(record_id, slot_name, index)
+                        inner = self.drawer.record(child, participant, visit_id, inner_id, depth=1, given=given)
+                        inner = {name: value for name, value in inner.items() if value is not None}
+                        self.state(entity, key, inner, fixed[key], participant, child)
+                        nested.append(inner)
+                    given = {slot_name: nested}
+                    if visit_id and has_visit:
+                        given["associated_visit"] = visit_id
+                    record = self.drawer.record(parent, participant, visit_id, record_id, given=given)
+                    out.append(self.drawer.shape(parent, record))
+        self.floor_filled[entity] = sorted(str(key) for key in keys)
+        self.skipped.extend(sorted(unfit))
 
     def sited(self, participant, each, shares, attendance):
         """
@@ -962,7 +1051,10 @@ class StudyEmitter:
             record_id = {"Participant": participant.id, "Person": participant.person_id}.get(
                 entity, new_id(self.slug, entity, self.counter)
             )
-            record = self.drawer.record(entity, participant, visit_id, record_id)
+            given = {}
+            if self.drawer.slot(entity, "identity") and f"{entity}.identity" not in self.excluded_slots:
+                given["identity"] = self.reference(entity, "identity", participant, visit_id, record_id)
+            record = self.drawer.record(entity, participant, visit_id, record_id, given=given)
             if entity == "Visit":
                 participant.visits.setdefault(record.get("name", "visit"), record_id)
             out.append(record)
@@ -989,7 +1081,10 @@ class StudyEmitter:
                     self.emit_from_schema(entity, participants)
         listed = sorted(self.universe.items(), key=lambda item: item[0] not in STRUCTURAL)
         for entity, keys in listed:
-            if "." in entity:
+            if "." in entity and self.model_only and self.drawer:
+                if allowed is None or entity.split(".")[0] in allowed:
+                    self.fill_nested(entity, keys, participants)
+            elif "." in entity:
                 self.skipped.append(f"{entity}: nested, so concepts the profile does not describe are not added")
             elif allowed is None or entity in allowed:
                 self.fill_floor(entity, keys, participants)

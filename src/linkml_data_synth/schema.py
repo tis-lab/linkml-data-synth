@@ -52,6 +52,16 @@ def base_type(view, name):
     return None
 
 
+def as_number(value, base):
+    """Read text as the number a slot holds, or leave it as it is when it is not one."""
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return value
+    try:
+        return round(float(value)) if base == "int" else float(value) if isinstance(value, str) else value
+    except ValueError:
+        return value
+
+
 class SchemaDrawer:
     """Draws slot values and whole records from what a schema permits."""
 
@@ -63,6 +73,13 @@ class SchemaDrawer:
         self.values = config["schema_values"]
         self.excluded = set(config["exclude_slots"])
         self.undrawn = set()
+        # The first record given whole for each class, for references to it.
+        self.stated = {}
+        given = config.get("records")
+        for class_name, rows in (given if isinstance(given, dict) else {}).items():
+            identifier = self.view.get_identifier_slot(class_name) if self.has_class(class_name) else None
+            if identifier and rows and rows[0].get(identifier.name) is not None:
+                self.stated[class_name] = rows[0][identifier.name]
 
     def has_class(self, name):
         """Whether the schema defines a class."""
@@ -174,6 +191,27 @@ class SchemaDrawer:
                     return None
         return [value] if slot.multivalued and not isinstance(value, list) else value
 
+    def shape(self, class_name, record):
+        """
+        Shape a record put together from outside the schema to its class, at every depth.
+
+        A slot that holds several values gets a list, and a number written as
+        text becomes a number.
+        """
+        if not isinstance(record, dict) or not self.has_class(class_name):
+            return record
+        for slot in self.view.class_induced_slots(class_name):
+            value = record.get(slot.name)
+            if value is None:
+                continue
+            items = value if isinstance(value, list) else [value]
+            if slot.range in self.view.all_classes():
+                items = [self.shape(slot.range, item) for item in items]
+            elif base_type(self.view, slot.range) in ("int", "float", "Decimal"):
+                items = [as_number(item, base_type(self.view, slot.range)) for item in items]
+            record[slot.name] = items if slot.multivalued else items[0]
+        return record
+
     def scalar(self, class_name, slot):
         """Draw one value for a slot that holds neither an identifier nor another record."""
         given = self.values.get(f"{class_name}.{slot.name}")
@@ -207,7 +245,9 @@ class SchemaDrawer:
             if self.view.get_identifier_slot(slot.range) and not (slot.inlined or slot.inlined_as_list):
                 if slot.range == "Visit":
                     return visit_id
-                return getattr(participant, REFERENCES[slot.range]) if slot.range in REFERENCES else None
+                if slot.range in REFERENCES:
+                    return getattr(participant, REFERENCES[slot.range])
+                return self.stated.get(slot.range)
             # Only what a valid record needs is nested; optional detail would be noise.
             if not slot.required or depth >= 2:
                 return None
