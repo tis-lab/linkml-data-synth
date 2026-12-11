@@ -273,6 +273,106 @@ def test_study_with_no_profile_is_drawn_from_the_schema_and_the_list_of_concepts
     assert all(report["failed"] == 0 for report in validate(schema, records).values())
 
 
+WHOLE_STUDY = """
+id: https://example.org/whole
+name: whole
+prefixes:
+  linkml: https://w3id.org/linkml/
+imports:
+  - linkml:types
+default_range: string
+classes:
+  Study:
+    attributes:
+      id: {identifier: true}
+  Participant:
+    attributes:
+      id: {identifier: true, range: uriorcurie}
+      identity: {multivalued: true}
+      member_of_study: {range: Study, required: true}
+  Visit:
+    attributes:
+      id: {identifier: true, range: uriorcurie}
+      associated_participant: {range: Participant, required: true}
+      name: {}
+  Demography:
+    attributes:
+      id: {identifier: true, range: uriorcurie}
+      associated_participant: {range: Participant, required: true}
+      associated_visit: {range: Visit}
+      sex: {}
+  Reading:
+    attributes:
+      observation_type: {required: true}
+      method: {multivalued: true}
+      count: {range: integer}
+      low: {range: Quantity}
+  Quantity:
+    attributes:
+      value_decimal: {range: decimal}
+  ReadingSet:
+    attributes:
+      id: {identifier: true, range: uriorcurie}
+      associated_participant: {range: Participant, required: true}
+      associated_visit: {range: Visit}
+      observations: {range: Reading, multivalued: true, inlined_as_list: true}
+"""
+
+
+def test_study_with_no_profile_has_whole_participants_sets_and_classes_with_no_concept(tmp_path):
+    """What a profile would have carried comes from the list and the records given."""
+    (tmp_path / "schema.yaml").write_text(WHOLE_STUDY)
+    universe = {
+        "Visit": {"EXAM 1": None, "EXAM 2": None},
+        "Demography": {
+            "Demography": {
+                "participant_fraction": 1,
+                "records_per_participant": 2,
+                "visits": {"EXAM 1": 0.5, "EXAM 2": 0.5},
+                "sex": {"shares": {"F": 0.5, "M": 0.5}},
+            }
+        },
+        "ReadingSet.observations": {
+            "SYS": {
+                "together": ["DIA", "SYS"],
+                "participant_fraction": 1,
+                "method": "cuff",
+                "count": {"mean": 3.4, "sd": 0},
+                "low__value_decimal": "3.0",
+            },
+            "DIA": {"together": ["DIA", "SYS"], "participant_fraction": 0.2},
+            "PULSE": {"participant_fraction": 1},
+        },
+    }
+    config = {
+        **DEFAULTS,
+        "participants": 100,
+        "universe": universe,
+        "records": {"Study": [{"id": "study:1"}]},
+        "coordinate": [{"slots": ["Demography.sex"]}],
+    }
+    view = load_view(tmp_path / "schema.yaml")
+    records, notes, _ = emit_study({"slug": "ONE"}, config, view)
+
+    # A participant is named, and belongs to the study whose record is given.
+    assert records["Participant"][0]["identity"] == ["SYNTH-ONE-000001"]
+    assert {r["member_of_study"] for r in records["Participant"]} == {"study:1"}
+    assert not any("member_of_study" in note for note in notes)
+    # A class with no concept is described once, and a coordinated category is one value per participant.
+    sexes = {}
+    for record in records["Demography"]:
+        sexes.setdefault(record["associated_participant"], set()).add(record["sex"])
+    assert len(sexes) == 100 and all(len(held) == 1 for held in sexes.values())
+    assert {sex for held in sexes.values() for sex in held} == {"F", "M"}
+    # Concepts that name each other share a record, as often as the most common of them.
+    held = [sorted(o["observation_type"] for o in r["observations"]) for r in records["ReadingSet"]]
+    assert held.count(["DIA", "SYS"]) == 100 and held.count(["PULSE"]) == 100 and len(held) == 200
+    # What the list fixes is shaped to the schema: a list, a whole number, a number.
+    reading = next(o for r in records["ReadingSet"] for o in r["observations"] if o["observation_type"] == "SYS")
+    assert reading["method"] == ["cuff"] and reading["count"] == 3 and reading["low"] == {"value_decimal": 3.0}
+    assert all(report["failed"] == 0 for report in validate(tmp_path / "schema.yaml", records).values())
+
+
 def test_study_with_no_profile_needs_a_schema():
     with pytest.raises(SystemExit, match="needs `schema`"):
         emit_study({"slug": "model_only"}, {**DEFAULTS}, None)
