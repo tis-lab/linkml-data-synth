@@ -388,7 +388,9 @@ class StudyEmitter:
                 value = self.numeric(participant, (entity, key, name), profile)
             else:
                 hidden = self.drawer.unnamed(entity, name, profile) if self.drawer else ()
-                values = [coerce(v) for v in pick(self.rng, profile, hidden=hidden)]
+                # A profile's categories are all text; the schema says which stay so.
+                text = self.drawer is not None and self.drawer.is_text(entity, name)
+                values = [v if text else coerce(v) for v in pick(self.rng, profile, hidden=hidden)]
                 value = (values if profile.get("multivalued") else values[0]) if values else None
             # A real record can hold a list with nothing in it, and the profile
             # counts those, so an empty list of nested objects is kept.
@@ -667,10 +669,12 @@ class StudyEmitter:
         fixed = keys if isinstance(keys, dict) else {}
         floor = self.config["rare_floor"]
         profile = self.entities.get(entity, {"groups": {}, "group_by": None})
-        missing = [str(k) for k in keys if str(k) not in profile["groups"] and str(k) not in self.excluded_concepts]
+        use_schema = self.drawer and self.drawer.has_class(entity)
+        # A list can name a concept by its title; the profile and the data hold its value.
+        held = {str(k): self.drawer.concept(entity, str(k)) if use_schema else str(k) for k in keys}
+        missing = [k for k, v in held.items() if not {k, v} & (set(profile["groups"]) | self.excluded_concepts)]
         if not missing or not (floor or self.model_only):
             return
-        use_schema = self.drawer and self.drawer.has_class(entity)
         group_by = profile["group_by"] or (self.drawer.concept_slot(entity) if use_schema else None)
         if not group_by or not (use_schema or profile["groups"]):
             self.skipped.append(f"{entity}: {len(missing)} concepts not in the profile, and nothing to draw them from")
@@ -704,7 +708,7 @@ class StudyEmitter:
             for participant in [] if borrowed else members:
                 for visit_id in self.sited(participant, each, shares, attendance):
                     self.counter += 1
-                    given = {group_by: key, **{name: None for name in values if SEP not in name}}
+                    given = {group_by: held[key], **{name: None for name in values if SEP not in name}}
                     if visit_id and has_visit:
                         given["associated_visit"] = visit_id
                     record_id = new_id(self.slug, entity, self.counter)

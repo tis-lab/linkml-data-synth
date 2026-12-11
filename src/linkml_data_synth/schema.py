@@ -21,7 +21,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from linkml_data_synth.profile import ENTITY_GROUP_SLOTS, GROUP_SLOTS, find_entity_files, load_records
+from linkml_data_synth.profile import ENTITY_GROUP_SLOTS, GROUP_SLOTS, SEP, find_entity_files, load_records
 
 MISSING_EXTRA = 'reading a schema needs the schema extra: pip install "linkml-data-synth[schema]"'
 
@@ -95,6 +95,52 @@ class SchemaDrawer:
                 values += self.permissible(parent)
         return list(dict.fromkeys(values))
 
+    def titled(self, enum_name):
+        """
+        Map the title of each value an enumeration names to the value itself.
+
+        A transformation spec can name a value by its title (`ONESELF`) where
+        the mapped data holds the value (`OMOP:45884467`).
+        """
+        enum = self.view.get_enum(enum_name)
+        titles = {pv.title: text for text, pv in enum.permissible_values.items() if pv.title}
+        for parent in enum.inherits:
+            titles = {**self.titled(parent), **titles}
+        for expression in enum.include:
+            titles.update({pv.title: text for text, pv in expression.permissible_values.items() if pv.title})
+            for parent in expression.inherits:
+                titles = {**self.titled(parent), **titles}
+        return titles
+
+    def concept(self, class_name, key):
+        """Return a concept as the data holds it, when it was given by its title."""
+        name = self.concept_slot(class_name) if self.has_class(class_name) else None
+        slot = self.slot(class_name, name) if name else None
+        if slot is None or slot.range not in self.view.all_enums() or key in self.permissible(slot.range):
+            return key
+        return self.titled(slot.range).get(key, key)
+
+    def is_text(self, entity, name):
+        """
+        Say whether a slot holds text, so a value such as "0" is not read as a number.
+
+        `entity` is a class, or `Class.slot` for the objects nested in a slot,
+        and `name` may be a `parent__child` path into nested objects.
+        """
+        class_name, *path = entity.split(".")
+        slot = None
+        for step in [*path, *name.split(SEP)]:
+            if class_name not in self.view.all_classes():
+                return False
+            slot = self.slot(class_name, step)
+            if slot is None:
+                return False
+            class_name = slot.range
+        if slot is None or slot.range in self.view.all_classes():
+            return False
+        numeric = ("int", "float", "Decimal", "Bool")
+        return slot.range in self.view.all_enums() or base_type(self.view, slot.range) not in (None, *numeric)
+
     def unnamed(self, class_name, slot_name, profile):
         """
         List the values a slot may take that its profile does not name.
@@ -123,7 +169,9 @@ class SchemaDrawer:
         if slot.range in self.view.all_enums() and isinstance(value, str):
             permitted = self.permissible(slot.range)
             if permitted and value not in permitted:
-                return None
+                value = self.titled(slot.range).get(value)
+                if value is None:
+                    return None
         return [value] if slot.multivalued and not isinstance(value, list) else value
 
     def scalar(self, class_name, slot):

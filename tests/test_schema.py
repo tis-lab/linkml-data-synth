@@ -55,11 +55,11 @@ enums:
   GradeEnum:
     inherits: [LowEnum]
     include:
-      - permissible_values: {HIGH: {}}
+      - permissible_values: {HIGH: {title: TOP}}
   LowEnum:
     permissible_values: {LOW: {}}
   ProcedureEnum:
-    permissible_values: {"OMOP:1": {}, "OMOP:2": {}}
+    permissible_values: {"OMOP:1": {title: FIRST}, "OMOP:2": {}}
   UnitEnum:
     permissible_values: {mg: {}}
 """
@@ -290,3 +290,32 @@ def test_enumeration_values_include_those_inherited_and_included(schema):
     config = {**DEFAULTS, "participants": 200, "entities": ["Participant", "Procedure"], "schema_fill": 1.0}
     records, _, _ = emit_study({"slug": "model_only"}, config, load_view(schema))
     assert {r["grade"] for r in records["Procedure"]} == {"LOW", "HIGH"}
+
+
+def test_value_listed_by_its_title_is_emitted_as_the_value(schema):
+    """A spec names a value by its title where the mapped data holds the value itself."""
+    universe = {"Procedure": {"FIRST": {"grade": "TOP"}}}
+    config = {**DEFAULTS, "participants": 100, "universe": universe}
+    records, notes, _ = emit_study({"slug": "model_only"}, config, load_view(schema))
+    assert {r["procedure_concept"] for r in records["Procedure"]} == {"OMOP:1"}
+    assert {r["grade"] for r in records["Procedure"]} == {"HIGH"}
+    assert not [note for note in notes if "does not permit" in note]
+    assert validate(schema, records)["Procedure"]["failed"] == 0
+
+
+def test_concept_listed_by_its_title_is_not_added_to_one_the_profile_describes(tmp_path, schema):
+    people = [f"p{i:02d}" for i in range(40)]
+    mapped = tmp_path / "mapped"
+    mapped.mkdir()
+    procedures = [
+        {"id": f"x-{p}", "associated_participant": p, "procedure_concept": "OMOP:1", "note": "0"} for p in people
+    ]
+    for name, records in {"Participant": [{"id": p} for p in people], "Procedure": procedures}.items():
+        (mapped / f"{name}.yaml").write_text(yaml.safe_dump_all(records))
+    (tmp_path / "study.json").write_text(json.dumps(build_profile([mapped], "TEST", min_cell=11)))
+
+    records, _, provenance = emit(tmp_path, schema, universe={"Procedure": ["FIRST"]}, rare_floor=3)
+    assert provenance["floor_filled"] == {}
+    assert len(records["Procedure"]) == 200
+    # The profile's categories are text; the schema says this one stays text.
+    assert {r["note"] for r in records["Procedure"]} == {"0"}
