@@ -20,6 +20,7 @@ from linkml_data_synth.emit import (
     replace_text,
     write_study,  # noqa: I001
 )
+from linkml_data_synth.profile import find_entity_files
 
 REFERENCE = {"fill": 1.0, "kind": "reference"}
 ONE_EACH = {"fill": 1.0, "kind": "categorical", "values": {"1": 1.0}, "other": 0.0}
@@ -479,6 +480,14 @@ def test_study_is_written_as_dm_bip_writes_mapped_output(tmp_path):
         'c1\tmg\t1.5\t["a", "b"]\t',
         'c2\tg\t\t\t"said ""x""\there"',
     ]
+
+
+def test_directory_and_prefix_name_the_files_as_asked_and_profile_reads_them_back(tmp_path):
+    records = {"Condition": [{"id": "c1"}]}
+    write_study(tmp_path, "study_one", records, formats=["jsonl"], directory="harmonized", prefix="SYNTHETIC.")
+    harmonized = tmp_path / "SYNTHETIC.study_one" / "harmonized"
+    assert [path.name for path in harmonized.iterdir()] == ["SYNTHETIC.Condition.jsonl"]
+    assert list(find_entity_files([harmonized], prefix="SYNTHETIC.")[1]) == ["Condition"]
 
 
 def test_parquet_has_a_column_for_a_slot_first_filled_late_in_the_file(tmp_path):

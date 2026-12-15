@@ -52,7 +52,10 @@ the copy with the most slots filled: dbGaP repeats a study's subject table in
 every consent group, with a participant's values only in their own. `emit` writes each
 class as `SYNTH-<Class>.jsonl` and `SYNTH-<Class>.tsv` under `SYNTH-<slug>/mapped-data/`,
 the layout and formats dm-bip gives mapped output, with a prefix that marks the
-files synthetic. Add `parquet` to `formats` in the configuration, with the
+files synthetic. `directory` and `prefix` in the configuration name them
+differently: `directory: harmonized` and `prefix: SYNTHETIC.` write
+`SYNTHETIC.<slug>/harmonized/SYNTHETIC.<Class>.jsonl`, which `profile` and
+`validate` read with `--prefix SYNTHETIC.`. Add `parquet` to `formats` in the configuration, with the
 `parquet` extra installed, to write Parquet as well. See [`examples/corpus.yaml`](examples/corpus.yaml) for the configuration:
 how many studies and participants, and which classes, slots and concepts to
 leave out.
