@@ -226,13 +226,15 @@ def quantile_function(profile):
     return value_at
 
 
-def pick(rng, profile, count=1, allowed=None, hidden=()):
+def pick(rng, profile, count=1, allowed=None, hidden=(), ordered=False):
     """
     Draw distinct values from a categorical slot profile.
 
     The profile gives a share to each value enough participants hold and lumps
     the rest into `other` without naming them. `hidden` is what that remainder
     could be, taken from the schema; the `other` share is split between them.
+    `ordered` puts the values in one order whatever order the profile lists
+    them in, so the same draw gives the same value from two profiles.
     """
     weights = dict(profile.get("values", {}))
     if hidden and profile.get("other", 0) > 0:
@@ -240,6 +242,8 @@ def pick(rng, profile, count=1, allowed=None, hidden=()):
             weights[value] = profile["other"] / len(hidden)
     if allowed is not None:
         weights = {value: weight for value, weight in weights.items() if value in allowed}
+    if ordered:
+        weights = dict(sorted(weights.items(), key=lambda item: str(item[0])))
 
     chosen = []
     while weights and len(chosen) < count:
@@ -531,9 +535,10 @@ class StudyEmitter:
                 # A profile's categories are all text; the schema says which stay so.
                 text = self.drawer is not None and self.drawer.is_text(entity, name)
                 rng = self.rng if shared is None else random.Random(f"{shared['seed']}/{name}")
-                if self.coordinated(entity, name) is not None:
+                same_draw = self.coordinated(entity, name) is not None
+                if same_draw:
                     rng = self.kept(participant, entity, name)
-                values = [v if text else coerce(v) for v in pick(rng, profile, hidden=hidden)]
+                values = [v if text else coerce(v) for v in pick(rng, profile, hidden=hidden, ordered=same_draw)]
                 value = (values if profile.get("multivalued") else values[0]) if values else None
             if shared is not None and kind == "numeric":
                 shared.setdefault(same, value)
@@ -909,10 +914,11 @@ class StudyEmitter:
             if f"{entity}.{name}" in self.excluded_slots:
                 continue
             if isinstance(value, dict) and "shares" in value:
-                shares = value["shares"]
-                rng = (
-                    self.kept(owner, entity, name) if owner and self.coordinated(entity, name) is not None else self.rng
-                )
+                shares, rng = value["shares"], self.rng
+                if owner and self.coordinated(entity, name) is not None:
+                    # One order whatever order the list gives, so the same draw gives the same value.
+                    shares = dict(sorted(shares.items(), key=lambda item: str(item[0])))
+                    rng = self.kept(owner, entity, name)
                 value = rng.choices(list(shares), weights=list(shares.values()))[0]
             elif isinstance(value, dict):
                 standing = owner.latent.setdefault((entity, key, name), self.rng.gauss(0, 1)) if owner else None
