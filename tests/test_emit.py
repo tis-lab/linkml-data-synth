@@ -10,6 +10,7 @@ import copy
 import json
 
 import duckdb
+import pytest
 
 from linkml_data_synth.compare import compare
 from linkml_data_synth.emit import (
@@ -20,6 +21,7 @@ from linkml_data_synth.emit import (
     replace_text,
     write_study,  # noqa: I001
 )
+from linkml_data_synth.profile import find_entity_files
 
 REFERENCE = {"fill": 1.0, "kind": "reference"}
 ONE_EACH = {"fill": 1.0, "kind": "categorical", "values": {"1": 1.0}, "other": 0.0}
@@ -479,6 +481,28 @@ def test_study_is_written_as_dm_bip_writes_mapped_output(tmp_path):
         'c1\tmg\t1.5\t["a", "b"]\t',
         'c2\tg\t\t\t"said ""x""\there"',
     ]
+
+
+def test_directory_and_prefix_name_the_files_as_asked_and_profile_reads_them_back(tmp_path):
+    records = {"Condition": [{"id": "c1"}]}
+    write_study(tmp_path, "study_one", records, formats=["jsonl"], directory="harmonized", prefix="SYNTHETIC.")
+    harmonized = tmp_path / "SYNTHETIC.study_one" / "harmonized"
+    assert [path.name for path in harmonized.iterdir()] == ["SYNTHETIC.Condition.jsonl"]
+    assert list(find_entity_files([harmonized], prefix="SYNTHETIC.")[1]) == ["Condition"]
+
+
+def test_prefix_with_no_separator_is_joined_with_a_hyphen_and_read_back(tmp_path):
+    write_study(tmp_path, "study_one", {"Condition": [{"id": "c1"}]}, formats=["jsonl"], prefix="SYNTHETIC")
+    mapped = tmp_path / "SYNTHETIC-study_one" / "mapped-data"
+    assert [path.name for path in mapped.iterdir()] == ["SYNTHETIC-Condition.jsonl"]
+    assert list(find_entity_files([mapped], prefix="SYNTHETIC")[1]) == ["Condition"]
+
+
+@pytest.mark.parametrize("prefix", ["", None])
+def test_prefix_that_marks_files_synthetic_cannot_be_left_empty(tmp_path, prefix):
+    with pytest.raises(SystemExit, match="cannot be left empty"):
+        write_study(tmp_path, "study_one", {"Condition": [{"id": "c1"}]}, prefix=prefix)
+    assert not list(tmp_path.iterdir())
 
 
 def test_parquet_has_a_column_for_a_slot_first_filled_late_in_the_file(tmp_path):

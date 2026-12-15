@@ -31,6 +31,7 @@ from statistics import NormalDist
 
 import yaml
 
+from linkml_data_synth.profile import with_separator
 from linkml_data_synth.schema import SchemaDrawer, load_view
 
 SEP = "__"
@@ -95,6 +96,12 @@ DEFAULTS = {
     "records": None,
     # Formats to write each class in. `parquet` needs the parquet extra.
     "formats": ["jsonl", "tsv"],
+    # Where a study's files go: <prefix><slug>/<directory>/<prefix><Class>.<format>.
+    # The defaults are dm-bip's layout for mapped output. The prefix marks
+    # every file and directory synthetic, so it cannot be empty; a hyphen
+    # joins it to a name unless it ends with its own separator (-, . or _).
+    "directory": "mapped-data",
+    "prefix": f"{FILE_PREFIX}-",
     # Participants given each such concept; zero leaves them out.
     "rare_floor": 1,
     "entities": None,
@@ -1246,7 +1253,15 @@ def emit_study(study, config, view=None):
     return records, emitter.skipped, provenance
 
 
-def write_study(out_dir, slug, records, provenance=None, formats=("jsonl", "tsv")):
+def write_study(
+    out_dir,
+    slug,
+    records,
+    provenance=None,
+    formats=("jsonl", "tsv"),
+    directory=DEFAULTS["directory"],
+    prefix=DEFAULTS["prefix"],
+):
     """
     Write each top-level entity in the formats asked for, laid out as dm-bip lays out mapped output.
 
@@ -1255,16 +1270,22 @@ def write_study(out_dir, slug, records, provenance=None, formats=("jsonl", "tsv"
     naming with a mapping prefix set. Records are written the way linkml-map
     writes them, so anything that reads real mapped output reads these. Beside
     them, `provenance.json` names what did not come from the profile, so
-    nobody mistakes it for a description of the real study.
+    nobody mistakes it for a description of the real study. `directory` and
+    `prefix` name the directory and the mark differently, for a reader that
+    expects another layout. A hyphen joins the prefix to a name unless it ends
+    with its own separator, as `profile` and `validate` read it back.
     """
-    study_dir = out_dir / f"{FILE_PREFIX}-{slug}"
-    mapped = study_dir / "mapped-data"
+    if not prefix or not isinstance(prefix, str):
+        raise SystemExit("`prefix` marks every file synthetic, so it cannot be left empty")
+    prefix = with_separator(prefix)
+    study_dir = out_dir / f"{prefix}{slug}"
+    mapped = study_dir / directory
     mapped.mkdir(parents=True, exist_ok=True)
     provenance = provenance or {"from_profile": False, "from_schema": [], "floor_filled": {}, "given": []}
     (study_dir / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
     for entity, rows in records.items():
         rows = [strip_nulls(row) for row in rows]
-        base = mapped / f"{FILE_PREFIX}-{entity}"
+        base = mapped / f"{prefix}{entity}"
         # Parquet is built from the JSONL, which is removed again if it was not asked for.
         jsonl = base.with_name(base.name + ".jsonl")
         if "jsonl" in formats or "parquet" in formats:
@@ -1296,7 +1317,9 @@ def main(argv=None):
     view = load_view(config["schema"]) if config["schema"] else None
     for study in config["studies"]:
         records, skipped, provenance = emit_study(study, config, view)
-        write_study(args.out, study["slug"], records, provenance, config["formats"])
+        write_study(
+            args.out, study["slug"], records, provenance, config["formats"], config["directory"], config["prefix"]
+        )
         print(study["slug"])
         for entity, rows in sorted(records.items()):
             mark = "  (from the schema)" if entity in provenance["from_schema"] else ""

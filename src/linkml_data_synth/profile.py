@@ -138,6 +138,11 @@ def _round_count(count: int, round_to: int) -> int:
     return int(round(count / round_to) * round_to)
 
 
+def with_separator(prefix: str) -> str:
+    """Return a filename prefix ready to put before a name: a hyphen joins the two unless it ends with its own."""
+    return prefix if prefix.endswith(("-", ".", "_")) else f"{prefix}-"
+
+
 def find_entity_files(
     mapped_dirs: list[Path], fmt: str | None = None, prefix: str = "", postfix: str = ""
 ) -> tuple[str, dict[str, list[Path]]]:
@@ -148,7 +153,8 @@ def find_entity_files(
         mapped_dirs: Directories holding mapped output, e.g. one per consent group.
         fmt: Format suffix to read. When omitted, the first of :data:`FORMATS` that
             any directory contains is used.
-        prefix: Filename prefix the map step put before the entity name, if any.
+        prefix: Filename prefix the map step put before the entity name, if any. A
+            hyphen joins the two unless the prefix ends with its own separator.
         postfix: Filename postfix the map step put after the entity name, if any.
 
     Returns:
@@ -161,7 +167,7 @@ def find_entity_files(
             for path in sorted(mapped_dir.glob(f"*.{candidate}")):
                 entity = path.stem
                 if prefix:
-                    entity = entity.removeprefix(f"{prefix}-")
+                    entity = entity.removeprefix(with_separator(prefix))
                 if postfix:
                     entity = entity.removesuffix(f"-{postfix}")
                 found.setdefault(entity, []).append(path)
