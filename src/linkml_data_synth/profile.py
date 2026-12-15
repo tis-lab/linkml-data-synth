@@ -138,6 +138,11 @@ def _round_count(count: int, round_to: int) -> int:
     return int(round(count / round_to) * round_to)
 
 
+def with_separator(prefix: str) -> str:
+    """Return a filename prefix ready to put before a name: a hyphen joins the two unless it ends with its own."""
+    return prefix if prefix.endswith(("-", ".", "_")) else f"{prefix}-"
+
+
 def find_entity_files(
     mapped_dirs: list[Path], fmt: str | None = None, prefix: str = "", postfix: str = ""
 ) -> tuple[str, dict[str, list[Path]]]:
@@ -162,7 +167,7 @@ def find_entity_files(
             for path in sorted(mapped_dir.glob(f"*.{candidate}")):
                 entity = path.stem
                 if prefix:
-                    entity = entity.removeprefix(prefix if prefix.endswith(("-", ".", "_")) else f"{prefix}-")
+                    entity = entity.removeprefix(with_separator(prefix))
                 if postfix:
                     entity = entity.removesuffix(f"-{postfix}")
                 found.setdefault(entity, []).append(path)

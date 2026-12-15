@@ -31,6 +31,7 @@ from statistics import NormalDist
 
 import yaml
 
+from linkml_data_synth.profile import with_separator
 from linkml_data_synth.schema import SchemaDrawer, load_view
 
 SEP = "__"
@@ -97,7 +98,8 @@ DEFAULTS = {
     "formats": ["jsonl", "tsv"],
     # Where a study's files go: <prefix><slug>/<directory>/<prefix><Class>.<format>.
     # The defaults are dm-bip's layout for mapped output. The prefix marks
-    # every file and directory synthetic, and ends with its own separator.
+    # every file and directory synthetic, so it cannot be empty; a hyphen
+    # joins it to a name unless it ends with its own separator (-, . or _).
     "directory": "mapped-data",
     "prefix": f"{FILE_PREFIX}-",
     # Participants given each such concept; zero leaves them out.
@@ -1270,8 +1272,12 @@ def write_study(
     them, `provenance.json` names what did not come from the profile, so
     nobody mistakes it for a description of the real study. `directory` and
     `prefix` name the directory and the mark differently, for a reader that
-    expects another layout.
+    expects another layout. A hyphen joins the prefix to a name unless it ends
+    with its own separator, as `profile` and `validate` read it back.
     """
+    if not prefix or not isinstance(prefix, str):
+        raise SystemExit("`prefix` marks every file synthetic, so it cannot be left empty")
+    prefix = with_separator(prefix)
     study_dir = out_dir / f"{prefix}{slug}"
     mapped = study_dir / directory
     mapped.mkdir(parents=True, exist_ok=True)
