@@ -132,6 +132,26 @@ participant's visits. A listed value
 that the schema's enumeration does not permit is left for the schema to draw,
 and named in the output.
 
+The file can describe more than top-level concepts:
+
+```yaml
+MeasurementObservationSet.observations:
+  LOINC:8480-6: {together: [LOINC:8462-4, LOINC:8480-6], participant_fraction: 0.9}
+  LOINC:8462-4: {together: [LOINC:8462-4, LOINC:8480-6]}
+Demography:
+  Demography:
+    participant_fraction: 1
+    sex: {shares: {F: 0.55, M: 0.45}}
+```
+
+Concepts listed for the objects nested in a class that name each other under
+`together` are emitted in one parent record, as often as the most common of
+them. A class with no concept slot is described by one entry, under any name.
+A participant gets an `identity`, and a required reference to a class whose
+record is given under `records`, such as the study, points at that record.
+What the list fixes is shaped to the schema at every depth: a list where a
+slot holds several values, a number where it holds a number.
+
 The same file fills in what a profile hides, so a study that has a profile uses
 these ranges for its rare concepts too. `provenance.json` records whether a
 profile was behind each study.
@@ -220,6 +240,15 @@ visits' typical ages. With `follows`, a record at a visit also takes the value
 standing where its visit's does among the group's records, so what is recorded
 at a later visit has a later age, and the slot keeps the distribution the
 profile gives it.
+
+An entry can name slots that hold a category too. A participant then makes the
+same draw for that slot every time, so they have one value wherever the values
+to choose from are the same: one sex in every record that states it.
+
+```yaml
+coordinate:
+  - slots: ["Demography.sex", "Demography.race"]
+```
 
 It does not preserve what a profile does not record. Slot values are drawn
 independently within a record, so a diagnosis does not shift the measurements

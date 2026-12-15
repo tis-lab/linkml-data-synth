@@ -518,6 +518,29 @@ def test_coordinated_ages_put_a_participants_visits_in_order():
     assert younger_later(coordinate=AGES) == 0
 
 
+def test_coordinated_category_is_one_value_whatever_order_a_profile_lists_it_in():
+    """A participant has one sex in the records of two concepts whose profiles list the values in another order."""
+
+    def sexes(first, second, **overrides):
+        profile = copy.deepcopy(PROFILE)
+        slots = {"id": REFERENCE, "associated_participant": REFERENCE}
+        groups = {
+            key: group(1.0, {**slots, "sex": {"fill": 1.0, "kind": "categorical", "values": values, "other": 0.0}})
+            for key, values in (("A", first), ("B", second))
+        }
+        profile["entities"]["Demography"] = entity("kind", groups)
+        held = {}
+        for record in run(profile, **overrides)["Demography"]:
+            held.setdefault(record["associated_participant"], set()).add(record["sex"])
+        return held
+
+    listed = ({"F": 0.55, "M": 0.45}, {"M": 0.45, "F": 0.55})
+    assert sum(len(held) == 2 for held in sexes(*listed).values()) > 100
+    kept = sexes(*listed, coordinate=[{"slots": ["Demography.sex"]}])
+    assert len(kept) == 400 and all(len(held) == 1 for held in kept.values())
+    assert {sex for held in kept.values() for sex in held} == {"F", "M"}
+
+
 def test_age_in_a_record_follows_the_age_of_its_visit():
     """A record at an older participant's visit has the later age, and the slot keeps its own distribution."""
     profile = two_exams()
