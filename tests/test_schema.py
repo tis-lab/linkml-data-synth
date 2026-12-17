@@ -373,6 +373,66 @@ def test_study_with_no_profile_has_whole_participants_sets_and_classes_with_no_c
     assert all(report["failed"] == 0 for report in validate(tmp_path / "schema.yaml", records).values())
 
 
+def test_study_with_no_profile_describes_its_participants_and_keeps_one_way_to_state_a_value(tmp_path):
+    """The list can describe the participant record itself, and a record states its value one way."""
+    schema = WHOLE_STUDY.replace(
+        "      member_of_study: {range: Study, required: true}\n",
+        "      member_of_study: {range: Study, required: true}\n      age_at_index: {range: integer}\n"
+        "      index_timepoint: {}\n",
+    )
+    schema = schema.replace("      name: {}\n", "      name: {}\n      age_at_visit_start: {range: integer}\n")
+    schema = schema.replace(
+        "      count: {range: integer}\n", "      count: {range: integer}\n      flag: {range: boolean}\n"
+    )
+    (tmp_path / "schema.yaml").write_text(schema)
+    universe = {
+        "Participant": {
+            "Participant": {
+                "index_timepoint": "enrollment",
+                "age_at_index": {"mean": 50, "sd": 5, "min": 40, "max": 60},
+            }
+        },
+        "Visit": {"EXAM 1": {"participant_fraction": 1, "age_at_visit_start": {"mean": 50, "sd": 5}}},
+        "Demography": {"Demography": {"participant_fraction": 1, "records_per_participant": 3, "sex": ["F", "M"]}},
+        "ReadingSet.observations": {
+            "PULSE": {"participant_fraction": 1, "count": {"mean": 3, "sd": 0}},
+            "NOTE": {"participant_fraction": 1},
+        },
+    }
+    config = {
+        **DEFAULTS,
+        "participants": 100,
+        "schema_fill": 1.0,
+        "universe": universe,
+        "records": {"Study": [{"id": "study:1"}]},
+        "coordinate": [{"slots": ["*.age_at_*"], "follows": "age_at_visit_start"}, {"slots": ["Demography.sex"]}],
+        "alternatives": [["count", "flag", "low"]],
+    }
+    records, _, _ = emit_study({"slug": "ONE"}, config, load_view(tmp_path / "schema.yaml"))
+
+    # Participants are the records everything else points at, with what the list says of them.
+    people = {r["id"]: r for r in records["Participant"]}
+    assert len(people) == 100 and records["Participant"][0]["identity"] == ["SYNTH-ONE-000001"]
+    assert {r["associated_participant"] for r in records["Visit"]} == set(people)
+    assert {r["index_timepoint"] for r in people.values()} == {"enrollment"}
+    # Nobody is older when they enrol than at their first visit.
+    first = {r["associated_participant"]: r["age_at_visit_start"] for r in records["Visit"]}
+    assert all(r["age_at_index"] <= first[r["id"]] for r in people.values())
+    assert any(r["age_at_index"] < first[r["id"]] for r in people.values())
+    # A coordinated category given as a plain list is still one value per participant.
+    sexes = {}
+    for record in records["Demography"]:
+        sexes.setdefault(record["associated_participant"], set()).add(record["sex"])
+    assert all(len(held) == 1 for held in sexes.values())
+    assert {sex for held in sexes.values() for sex in held} == {"F", "M"}
+    # A reading the list gives a count has no other kind of value; one it says nothing of is left to the schema.
+    readings = [o for r in records["ReadingSet"] for o in r["observations"]]
+    pulse = [o for o in readings if o["observation_type"] == "PULSE"]
+    assert pulse and all(o["count"] == 3 and "flag" not in o and "low" not in o for o in pulse)
+    assert all("flag" in o for o in readings if o["observation_type"] == "NOTE")
+    assert all(report["failed"] == 0 for report in validate(tmp_path / "schema.yaml", records).values())
+
+
 def test_study_with_no_profile_needs_a_schema():
     with pytest.raises(SystemExit, match="needs `schema`"):
         emit_study({"slug": "model_only"}, {**DEFAULTS}, None)
