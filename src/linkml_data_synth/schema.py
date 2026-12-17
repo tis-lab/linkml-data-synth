@@ -278,7 +278,9 @@ class SchemaDrawer:
             if given and slot.name in given:
                 record[slot.name] = given[slot.name]
                 continue
-            optional = not (slot.required or slot.identifier)
+            # A record says whose it is whether or not the schema requires it to.
+            whose = slot.range == "Participant" and not (slot.inlined or slot.inlined_as_list)
+            optional = not (slot.required or slot.identifier or whose)
             configured = f"{class_name}.{slot.name}" in self.values
             if optional and not configured and self.rng.random() >= fill:
                 continue

@@ -527,6 +527,12 @@ def test_study_with_no_profile_describes_its_participants_and_holds_only_what_th
         "      count: {range: integer}\n", "      count: {range: integer}\n      flag: {range: boolean}\n"
     )
     schema = schema.replace("      sex: {}\n", "      sex: {}\n      age_at_report: {range: integer}\n")
+    # The schema need not require a record to name its participant for the record to name them.
+    required = (
+        "      associated_participant: {range: Participant, required: true}\n      associated_visit: {range: Visit}\n"
+    )
+    assert schema.count(required) == 2
+    schema = schema.replace(required, required.replace(", required: true", ""))
     (tmp_path / "schema.yaml").write_text(schema)
     universe = {
         "Participant": {
@@ -564,6 +570,7 @@ def test_study_with_no_profile_describes_its_participants_and_holds_only_what_th
     people = {r["id"]: r for r in records["Participant"]}
     assert len(people) == 100 and records["Participant"][0]["identity"] == ["SYNTH-ONE-000001"]
     assert {r["associated_participant"] for r in records["Visit"]} == set(people)
+    assert all(r["associated_participant"] in people for r in records["Demography"] + records["ReadingSet"])
     assert {r["index_timepoint"] for r in people.values()} == {"enrollment"}
     # Nobody is older when they enrol than at their first visit.
     first = {r["associated_participant"]: r["age_at_visit_start"] for r in records["Visit"]}
