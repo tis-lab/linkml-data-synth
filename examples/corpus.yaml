@@ -16,7 +16,7 @@ rho: 0.7
 # maps for a concept, such as a unit. Build it from a public source such as the study's mapping
 # specifications, never from the data. A profile leaves out any concept too few
 # participants have, so every concept listed here that the profile does not
-# describe is emitted anyway, for `rare_floor` participants. A study may set
+# describe is emitted anyway, for `rare_floor` participants, from `schema`. A study may set
 # its own. A slot may also be given {mean, sd, min, max} to draw a number from.
 # universe: universe.yaml
 

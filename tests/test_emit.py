@@ -164,19 +164,13 @@ def test_prevalence_and_shares_follow_the_profile():
     assert 0.4 < filled < 0.6
 
 
-def test_concept_the_profile_does_not_describe_is_emitted_at_the_floor():
-    """A concept the study can carry is emitted whether or not the profile mentions it."""
+def test_concept_the_profile_does_not_describe_is_noted_when_there_is_no_schema_to_draw_it_from():
+    """Without a schema nothing says what such a concept's records hold, so none are invented."""
     universe = {"Condition": ["MONDO:0005148", "MONDO:0000001"]}
-
-    def rare(**settings):
-        return [c for c in emit(**settings)["Condition"] if c["condition_concept"] == "MONDO:0000001"]
-
-    assert len(rare(rare_floor=2, universe=universe)) == 2
-    assert not rare(rare_floor=0, universe=universe)
-    assert not rare(rare_floor=2)
-    # The described concept is drawn from its profile, not topped up.
-    described = [c for c in emit(universe=universe)["Condition"] if c["condition_concept"] == "MONDO:0005148"]
-    assert len(described) == len([c for c in emit()["Condition"] if c["condition_concept"] == "MONDO:0005148"])
+    emitter = StudyEmitter("test", copy.deepcopy(PROFILE), {**DEFAULTS, "participants": 400, "universe": universe})
+    records = emitter.run()
+    assert {c["condition_concept"] for c in records["Condition"]} == {"MONDO:0005148"}
+    assert emitter.skipped == ["Condition: 1 concepts not in the profile, and nothing to draw them from"]
 
 
 def test_nested_observations_keep_their_combination():
