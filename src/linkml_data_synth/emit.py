@@ -764,12 +764,13 @@ class StudyEmitter:
                 before = offsets[combination] + so_far[combination]
                 so_far[combination] += len(positions) * weight / total
                 counts[combination] = int(offsets[combination] + so_far[combination]) - int(before)
-            # Rounding can leave a record over or short; the commonest combination absorbs it.
-            while sum(counts.values()) > len(positions):
-                counts[max(counts, key=counts.get)] -= 1
+            # Rounding can leave a record over or short. One is taken away or added by
+            # chance, in the shares the combinations have, so none of them gains by it.
             drawn = [combination for combination, count in counts.items() for _ in range(count)]
-            while len(drawn) < len(positions):
-                drawn.append(max(suited, key=suited.get))
+            while len(drawn) > len(positions):
+                drawn.pop(self.rng.randrange(len(drawn)))
+            short = len(positions) - len(drawn)
+            drawn += self.rng.choices(list(suited), weights=list(suited.values()), k=short) if short else []
             self.rng.shuffle(drawn)
             for position, combination in zip(positions, drawn, strict=True):
                 plan[position] = combination
