@@ -1,10 +1,12 @@
 """Tests for validating against a schema and drawing what a profile lacks from it."""
 
 import json
+import sys
 
 import pytest
 import yaml
 
+from linkml_data_synth import cli
 from linkml_data_synth.emit import DEFAULTS, emit_study, write_study
 from linkml_data_synth.profile import build_profile
 from linkml_data_synth.schema import load_view, main, validate
@@ -17,10 +19,17 @@ prefixes:
 imports:
   - linkml:types
 default_range: string
+types:
+  Days:
+    typeof: integer
 classes:
   Participant:
     attributes:
       id: {identifier: true, range: uriorcurie}
+  ResearchStudy:
+    attributes:
+      id: {identifier: true}
+      name: {}
   Visit:
     attributes:
       id: {identifier: true, range: uriorcurie}
@@ -40,11 +49,13 @@ classes:
       associated_visit: {range: Visit}
       procedure_concept: {range: ProcedureEnum, required: true}
       procedure_status: {range: StatusEnum, required: true}
-      age_at_procedure: {range: integer}
+      age_at_procedure: {range: Days}
       score: {range: integer, minimum_value: 1, maximum_value: 5}
       note: {}
       grade: {range: GradeEnum}
+      confirmed: {range: boolean}
       quantity: {range: Quantity, required: true}
+      dose: {range: Quantity}
   Quantity:
     attributes:
       unit: {range: UnitEnum, required: true}
@@ -56,8 +67,11 @@ enums:
     inherits: [LowEnum]
     include:
       - permissible_values: {HIGH: {title: TOP}}
+      - inherits: [MidEnum]
   LowEnum:
     permissible_values: {LOW: {}}
+  MidEnum:
+    permissible_values: {MID: {title: MIDDLE}}
   ProcedureEnum:
     permissible_values: {"OMOP:1": {title: FIRST}, "OMOP:2": {}}
   UnitEnum:
@@ -156,6 +170,9 @@ def test_concepts_the_study_can_carry_are_drawn_from_the_schema(profile_dir, sch
     assert provenance["from_schema"] == []
     assert len([r for r in records["Condition"] if r["condition_concept"] == "MONDO:0000001"]) == 3
     assert sorted(r["procedure_concept"] for r in records["Procedure"]) == ["OMOP:1"] * 3 + ["OMOP:2"] * 3
+    # A class with no concept is described by its profile already, so listing it adds nothing.
+    listed, _, _ = emit(profile_dir, schema, universe={**universe, "Participant": {"Participant": {}}}, rare_floor=3)
+    assert listed == records
     assert validate(schema, records)["Procedure"]["failed"] == 0
     # The described concept is drawn from its profile, not topped up, and a floor of zero adds nothing.
     without, _, provenance = emit(profile_dir, schema, universe=universe, rare_floor=0)
@@ -176,6 +193,102 @@ def test_fixed_values_from_the_list_are_set_on_floor_filled_records(profile_dir,
     assert {r["quantity"]["detail"] for r in first} <= {"a", "b"}
     assert all(r["quantity"]["unit"] == "mg" for r in first)
     assert any(note.startswith("Visit.things: nested") for note in notes)
+
+
+def test_study_record_asked_for_by_name_is_one_record_and_an_unknown_class_is_named(profile_dir, schema):
+    records, notes, provenance = emit(profile_dir, schema, entities=["Participant", "ResearchStudy", "Nope"])
+    assert len(records["ResearchStudy"]) == 1 and provenance["from_schema"] == ["ResearchStudy"]
+    assert notes == ["Nope: in neither the profile nor the schema"]
+
+
+def test_schema_drawn_record_holds_only_what_the_schema_can_supply(schema):
+    """With every optional slot asked for, a flag is drawn; an optional nested object and an excluded slot are not."""
+    config = {**DEFAULTS, "participants": 200, "entities": ["Participant", "Procedure"], "schema_fill": 1.0}
+    records, _, _ = emit_study(
+        {"slug": "model_only"}, {**config, "exclude_slots": ["Procedure.score"]}, load_view(schema)
+    )
+    assert {r["confirmed"] for r in records["Procedure"]} == {True, False}
+    assert all("dose" not in r and "score" not in r for r in records["Procedure"])
+
+
+def test_what_the_list_gets_wrong_is_left_as_written_for_validation_to_report(schema):
+    """A slot the class lacks, and text or a flag where a number belongs, are not guessed at."""
+    wrong = {"extra": "x", "score": "high", "age_at_procedure": True}
+    config = {
+        **DEFAULTS,
+        "participants": 50,
+        "universe": {"Procedure": {"OMOP:1": {"participant_fraction": 1, **wrong}}},
+    }
+    records, _, _ = emit_study({"slug": "model_only"}, config, load_view(schema))
+    assert all(wrong.items() <= r.items() for r in records["Procedure"])
+    report = validate(schema, records)["Procedure"]
+    assert report["failed"] == report["checked"] == 50 and len(report["problems"]) == 3
+
+
+def test_schema_commands_without_the_extra_say_what_to_install(schema, monkeypatch):
+    monkeypatch.setitem(sys.modules, "linkml_runtime", None)
+    with pytest.raises(SystemExit, match="schema extra"):
+        load_view(schema)
+    monkeypatch.setitem(sys.modules, "linkml.validator", None)
+    with pytest.raises(SystemExit, match="schema extra"):
+        validate(schema, {})
+
+
+def test_profiled_values_the_schema_does_not_type_are_numbers_where_they_read_as_one(tmp_path, schema):
+    """A class or slot the schema lacks, or a slot that points at a class, says nothing of text, so "2" is 2."""
+    people = [f"p{i:02d}" for i in range(40)]
+    mapped = tmp_path / "mapped"
+    mapped.mkdir()
+    conditions = [
+        {"id": f"c-{p}", "associated_participant": p, "condition_concept": "MONDO:1", "stage": "2", "seen_at": "clinic"}
+        for p in people
+    ]
+    surveys = [{"id": f"s-{p}", "associated_participant": p, "answer": "3"} for p in people]
+    for name, records in {
+        "Participant": [{"id": p} for p in people],
+        "Condition": conditions,
+        "Survey": surveys,
+    }.items():
+        (mapped / f"{name}.yaml").write_text(yaml.safe_dump_all(records))
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    (profiles / "study.json").write_text(json.dumps(build_profile([mapped], "TEST", min_cell=11)))
+    schema.write_text(
+        schema.read_text().replace("      condition_status:", "      seen_at: {range: Visit}\n      condition_status:")
+    )
+    records, _, _ = emit(profiles, schema)
+    assert {(r["stage"], r["seen_at"]) for r in records["Condition"]} == {(2, "clinic")}
+    assert {r["answer"] for r in records["Survey"]} == {3}
+
+
+def test_emit_command_reads_its_files_beside_the_configuration_and_says_what_it_added(
+    profile_dir, schema, tmp_path, capsys
+):
+    (tmp_path / "universe.yaml").write_text(yaml.safe_dump({"Procedure": ["OMOP:1"]}))
+    (tmp_path / "records.yaml").write_text(yaml.safe_dump({"ResearchStudy": [{"id": "study-1"}]}))
+    study = {"slug": "one", "profile": "study.json", "universe": "universe.yaml", "records": "records.yaml"}
+    config = {
+        "participants": 50,
+        "schema": "schema.yaml",
+        "add_slots": ["Condition.condition_status", "Condition.nope"],
+        "studies": [study],
+    }
+    (tmp_path / "corpus.yaml").write_text(yaml.safe_dump(config))
+    assert cli.main(["emit", "--config", str(tmp_path / "corpus.yaml"), "--out", str(tmp_path / "out")]) == 0
+    printed = capsys.readouterr().out.splitlines()
+    assert "  ResearchStudy                      1 records  (as given)" in printed
+    assert printed[-3:] == [
+        "  note — Condition.condition_status: added from the schema",
+        "  note — Procedure: 1 concepts emitted that the profile does not describe",
+        "  note — Condition.nope: not in the schema, so not added",
+    ]
+
+    # The command line can say where the profiles and the schema are instead.
+    elsewhere = {"participants": 50, "profiles": "nowhere", "entities": ["Participant", "Procedure"]}
+    (tmp_path / "corpus.yaml").write_text(yaml.safe_dump({**elsewhere, "studies": [{**study, "universe": None}]}))
+    arguments = ["--config", str(tmp_path / "corpus.yaml"), "--out", str(tmp_path / "other")]
+    assert cli.main(["emit", *arguments, "--profiles", str(profile_dir), "--schema", str(schema)]) == 0
+    assert "  Procedure                         " in capsys.readouterr().out
 
 
 def test_given_records_are_written_as_they_are(profile_dir, schema):
@@ -229,6 +342,31 @@ def test_validate_command_reports_invalid_records(profile_dir, schema, tmp_path,
     capsys.readouterr()
     assert main(arguments) == 1
     assert "'MAYBE' is not a permitted value" in capsys.readouterr().out
+    assert main([*arguments, "--show", "0"]) == 1
+    assert "  ... and 1 more kinds" in capsys.readouterr().out
+
+
+def test_validate_command_names_what_it_cannot_check(schema, tmp_path, capsys):
+    """A file for a class the schema lacks fails; a directory of TSV alone, or of nothing, is said to be so."""
+    (tmp_path / "Participant.jsonl").write_text('{"id": "p1"}\n')
+    (tmp_path / "Nope.jsonl").write_text('{"id": "n1"}\n')
+    assert main(["--schema", str(schema), "--mapped-dir", str(tmp_path)]) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "Nope: not a class in the schema",
+        "Participant: 0 of 1 records invalid",
+    ]
+
+    flat = tmp_path / "flat"
+    flat.mkdir()
+    (flat / "Participant.tsv").write_text("id\np1\n")
+    with pytest.raises(SystemExit):
+        main(["--schema", str(schema), "--mapped-dir", str(flat)])
+    assert "TSV output is flattened and cannot be validated" in capsys.readouterr().err
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert main(["--schema", str(schema), "--mapped-dir", str(empty)]) == 1
+    assert capsys.readouterr().err == "no records found\n"
 
 
 def test_study_with_no_profile_is_drawn_from_the_schema_and_the_list_of_concepts(schema):
@@ -450,6 +588,39 @@ def test_study_with_no_profile_describes_its_participants_and_holds_only_what_th
     assert all(report["failed"] == 0 for report in validate(tmp_path / "schema.yaml", records).values())
 
 
+def test_study_with_no_profile_leaves_out_what_it_is_told_to_and_what_it_cannot_draw(tmp_path):
+    schema = WHOLE_STUDY.replace(
+        "      observation_type: {required: true}\n",
+        "      observation_type: {required: true}\n      associated_visit: {range: Visit}\n",
+    )
+    (tmp_path / "schema.yaml").write_text(schema)
+    universe = {
+        "Visit": {"EXAM 1": {"participant_fraction": 1}},
+        "Visit.things": {"x": None},
+        "Demography": {"Demography": {"participant_fraction": 1, "sex": "F"}},
+        "ReadingSet.observations": {
+            # A range with neither a mean nor both bounds is nothing to draw a number from.
+            "PULSE": {"participant_fraction": 1, "visits": {"EXAM 1": 1}, "count": {"min": 3}},
+            "GONE": {"participant_fraction": 1},
+        },
+    }
+    config = {
+        **DEFAULTS,
+        "participants": 50,
+        "universe": universe,
+        "records": {"Study": [{"id": "study:1"}]},
+        "exclude_slots": ["Demography.sex"],
+        "exclude_concepts": ["GONE"],
+    }
+    records, notes, _ = emit_study({"slug": "ONE"}, config, load_view(tmp_path / "schema.yaml"))
+    assert len(records["Demography"]) == 50 and all("sex" not in r for r in records["Demography"])
+    assert len(records["ReadingSet"]) == 50
+    # A nested object that can say which visit it was recorded at says its parent's.
+    for record in records["ReadingSet"]:
+        assert record["observations"] == [{"observation_type": "PULSE", "associated_visit": record["associated_visit"]}]
+    assert notes == ["Visit.things: nested, and the schema does not say what it holds"]
+
+
 def test_study_with_no_profile_needs_a_schema():
     with pytest.raises(SystemExit, match="needs `schema`"):
         emit_study({"slug": "model_only"}, {**DEFAULTS}, None)
@@ -476,16 +647,18 @@ def test_listed_value_the_schema_does_not_permit_is_drawn_from_the_schema_instea
 def test_enumeration_values_include_those_inherited_and_included(schema):
     config = {**DEFAULTS, "participants": 200, "entities": ["Participant", "Procedure"], "schema_fill": 1.0}
     records, _, _ = emit_study({"slug": "model_only"}, config, load_view(schema))
-    assert {r["grade"] for r in records["Procedure"]} == {"LOW", "HIGH"}
+    assert {r["grade"] for r in records["Procedure"]} == {"LOW", "HIGH", "MID"}
 
 
 def test_value_listed_by_its_title_is_emitted_as_the_value(schema):
     """A spec names a value by its title where the mapped data holds the value itself."""
-    universe = {"Procedure": {"FIRST": {"grade": "TOP"}}}
+    universe = {"Procedure": {"FIRST": {"grade": "TOP"}, "OMOP:2": {"grade": "MIDDLE"}}}
     config = {**DEFAULTS, "participants": 100, "universe": universe}
     records, notes, _ = emit_study({"slug": "model_only"}, config, load_view(schema))
-    assert {r["procedure_concept"] for r in records["Procedure"]} == {"OMOP:1"}
-    assert {r["grade"] for r in records["Procedure"]} == {"HIGH"}
+    assert {(r["procedure_concept"], r["grade"]) for r in records["Procedure"]} == {
+        ("OMOP:1", "HIGH"),
+        ("OMOP:2", "MID"),
+    }
     assert not [note for note in notes if "does not permit" in note]
     assert validate(schema, records)["Procedure"]["failed"] == 0
 

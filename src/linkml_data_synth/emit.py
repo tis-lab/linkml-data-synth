@@ -232,7 +232,7 @@ def quantile_function(profile):
     return value_at
 
 
-def pick(rng, profile, count=1, allowed=None, hidden=(), ordered=False):
+def pick(rng, profile, count=1, hidden=(), ordered=False):
     """
     Draw distinct values from a categorical slot profile.
 
@@ -246,8 +246,6 @@ def pick(rng, profile, count=1, allowed=None, hidden=(), ordered=False):
     if hidden and profile.get("other", 0) > 0:
         for value in hidden:
             weights[value] = profile["other"] / len(hidden)
-    if allowed is not None:
-        weights = {value: weight for value, weight in weights.items() if value in allowed}
     if ordered:
         weights = dict(sorted(weights.items(), key=lambda item: str(item[0])))
 

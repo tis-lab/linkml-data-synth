@@ -250,8 +250,6 @@ def load_entity(paths: list[Path], repeated: list[int] | None = None) -> pd.Data
             filled = frame.notna().sum(axis=1)
             frame = frame.assign(**{_KEY: keys.where(frame["id"].notna()), _FILE: order, _FILLED: filled})
         frames.append(frame)
-    if not frames:
-        return pd.DataFrame()
     pooled = pd.concat(frames, ignore_index=True)
     if _KEY not in pooled.columns:
         return pooled
@@ -285,8 +283,6 @@ def add_participant_key(frame: pd.DataFrame) -> pd.DataFrame:
         one, otherwise the record's own id, otherwise its row number.
 
     """
-    if PID in frame.columns:
-        return frame
     frame = frame.copy()
     for column in ("associated_participant", "id"):
         if column in frame.columns:

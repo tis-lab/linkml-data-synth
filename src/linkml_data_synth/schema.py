@@ -215,8 +215,6 @@ class SchemaDrawer:
     def scalar(self, class_name, slot):
         """Draw one value for a slot that holds neither an identifier nor another record."""
         given = self.values.get(f"{class_name}.{slot.name}")
-        if isinstance(given, list):
-            return self.rng.choice(given)
         if slot.range in self.view.all_enums():
             permitted = self.permissible(slot.range)
             return self.rng.choice(permitted) if permitted else None

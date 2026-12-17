@@ -144,6 +144,8 @@ def test_counts_are_rounded(mapped_dir):
     profile = build_profile([mapped_dir], "TEST", min_cell=MIN_CELL, round_to=25)
     assert profile["n_participants"] == 50
     assert profile["entities"]["Condition"]["n_records"] == 50
+    exact = build_profile([mapped_dir], "TEST", min_cell=MIN_CELL, round_to=1)
+    assert (exact["n_participants"], exact["entities"]["Condition"]["n_records"]) == (40, 43)
 
 
 def test_rare_values_fold_into_other_without_leaving_a_small_remainder():
@@ -207,6 +209,71 @@ def test_tsv_and_yaml_give_the_same_profile(mapped_dir, tmp_path_factory):
     from_tsv = build_profile([tsv_dir], "TEST", min_cell=MIN_CELL)
     assert from_tsv["source_format"] == "tsv"
     assert from_tsv["entities"] == from_yaml["entities"]
+
+    # JSON holds a list of records, bare or under one key; a file with nothing in it is no class at all.
+    json_dir = tmp_path_factory.mktemp("json")
+    for path in mapped_dir.glob("*.yaml"):
+        records = list(yaml.safe_load_all(path.read_text()))
+        held = {"records": records} if path.stem == "Visit" else records
+        (json_dir / f"{path.stem}.json").write_text(json.dumps(held))
+    (json_dir / "Procedure.json").write_text("")
+    from_json = build_profile([json_dir], "TEST", min_cell=MIN_CELL)
+    assert from_json["source_format"] == "json"
+    assert from_json["entities"] == from_yaml["entities"]
+
+
+def test_tsv_list_written_as_python_is_read_and_a_cell_that_is_no_list_is_text(tmp_path):
+    """pandas writes a list as Python would print it; a cell that only looks like one is left as it is."""
+    cells = ["['X', 'Y']"] * 20 + ['["Z"]'] * 12 + ["X"] * 7 + ["[unclosed"]
+    rows = [f"d{i}\tp{i:02d}\t{cell}" for i, cell in enumerate(cells)]
+    (tmp_path / "Demography.tsv").write_text("\n".join(["id\tassociated_participant\trace", *rows]) + "\n")
+    race = build_profile([tmp_path], "TEST", min_cell=MIN_CELL)["entities"]["Demography"]["groups"][ALL_RECORDS][
+        "slots"
+    ]["race"]
+    # The one cell left as text is hidden, and the rarest value with it so it cannot be subtracted out.
+    assert race["multivalued"] is True and set(race["values"]) == {"X", "Y"}
+    assert race["other"] == round(13 / 60, 4)
+
+
+def test_record_with_neither_an_id_nor_a_participant_is_counted_on_its_own(tmp_path):
+    write_yaml(tmp_path / "Note.yaml", [{"kind": "a"} for _ in range(40)])
+    note = build_profile([tmp_path], "TEST", min_cell=MIN_CELL, round_to=1)["entities"]["Note"]
+    assert (note["n_participants"], note["n_records"]) == (40, 40)
+
+
+def test_nested_object_is_placed_at_its_own_visit_when_it_names_one_and_its_parents_when_not(tmp_path):
+    people = [f"p{i:02d}" for i in range(40)]
+    visits = [
+        {"id": f"{exam}-{p}", "associated_participant": p, "name": f"EXAM {exam}"} for p in people for exam in (1, 2)
+    ]
+    write_yaml(tmp_path / "Visit.yaml", visits)
+    write_yaml(
+        tmp_path / "MeasurementObservationSet.yaml",
+        [
+            {
+                "id": f"s-{p}",
+                "associated_participant": p,
+                "associated_visit": f"1-{p}",
+                "observations": [
+                    {"observation_type": "OWN", "associated_visit": f"2-{p}"},
+                    {"observation_type": "PARENTS"},
+                ],
+            }
+            for p in people
+        ],
+    )
+    groups = build_profile([tmp_path], "TEST", min_cell=MIN_CELL)["entities"]["MeasurementObservationSet.observations"][
+        "groups"
+    ]
+    assert groups["OWN"]["slots"]["associated_visit__name"]["values"] == {"EXAM 2": 1.0}
+    assert groups["PARENTS"]["slots"]["associated_visit__name"]["values"] == {"EXAM 1": 1.0}
+
+
+def test_slot_with_nothing_in_its_lists_and_a_number_with_stray_text():
+    pids = pd.Series([f"p{i}" for i in range(40)])
+    assert profile_slot("codes", pd.Series([[None]] * 40), pids, MIN_CELL) == {"fill": 1.0}
+    mostly = profile_slot("weight", pd.Series([*range(100, 139), "n/a"], dtype=object), pids, MIN_CELL)
+    assert mostly["kind"] == "numeric" and mostly["non_numeric"] == 0.025
 
 
 def test_main_writes_profile_and_fails_on_empty_input(mapped_dir, tmp_path_factory):

@@ -65,6 +65,11 @@ testpaths = ["tests"]
 [tool.coverage.run]
 source = ["linkml_data_synth"]
 
+[tool.coverage.report]
+fail_under = 100
+# Each module can be run as a script; the tests call its `main` directly.
+exclude_also = ["if __name__ == .__main__.:"]
+
 [tool.ruff]
 target-version = "py311"
 line-length = 120
