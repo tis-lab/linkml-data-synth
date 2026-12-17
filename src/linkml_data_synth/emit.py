@@ -9,9 +9,11 @@ distributed. This reads one profile per study and draws records that match it,
 so a synthetic study has the concepts, gaps and granularity of its real
 counterpart without any participant data having left where it is held.
 
-Nothing here knows about particular classes or slots. Whatever the profile
-describes is emitted, and the configuration says how many studies and
-participants to draw and which classes, slots and concepts to leave out.
+Whatever the profile describes is emitted, and the configuration says how many
+studies and participants to draw and which classes, slots and concepts to leave
+out. A few names are built in, because records are tied together through them:
+the Participant, Person and Visit classes, the `associated_` references to
+them, and the visit's `age_at_visit_start`.
 
 What a profile cannot say, this cannot reproduce: slots are drawn independently
 of one another within a record, so relationships between them (a diagnosis and
@@ -844,10 +846,8 @@ class StudyEmitter:
 
         Such a concept may be held by a few participants or by none; the profile
         does not say, and what is emitted here is the same either way. Records
-        are drawn from the schema when there is one. Without it they borrow the
-        shape of the class's most common concept, which keeps them plausible
-        but gives a rare measurement the values of a different one. Either way,
-        slots the list gives fixed values for are set from it.
+        are drawn from the schema, with the slots the list gives values for set
+        from it; without a schema there is nothing to draw them from.
         """
         fixed = keys if isinstance(keys, dict) else {}
         floor = self.config["rare_floor"]
@@ -863,19 +863,17 @@ class StudyEmitter:
         if use_schema and not group_by and not described:
             # A class with no concept is listed for a study with no profile; a profile describes it already.
             return
-        if not (group_by or described) or not (use_schema or profile["groups"]):
+        if not use_schema:
             self.skipped.append(f"{entity}: {len(missing)} concepts not in the profile, and nothing to draw them from")
             return
 
-        borrowed = None if use_schema else max(profile["groups"].values(), key=lambda g: g["n_records"] or 0)
         out = self.records.setdefault(entity, [])
         by_id = {p.id: p for p in participants}
         unfit = set()
         for key in missing:
             stated = fixed.get(key) or fixed.get(coerce(key)) or {}
             values = {name: value for name, value in stated.items() if name not in CONCEPT_SETTINGS}
-            if use_schema:
-                values = self.permitted(entity, values, unfit)
+            values = self.permitted(entity, values, unfit)
             each = 1
             if self.model_only:
                 # Nothing says the concept is rare, so it gets a share of the study.
@@ -887,12 +885,10 @@ class StudyEmitter:
             else:
                 members = self.rng.sample(participants, min(floor, len(participants)))
             start = len(out)
-            if borrowed:
-                self.emit_group(entity, group_by, key, borrowed, members)
             shares = stated.get("visits") or {}
             attendance = {name: sum(name in p.visits for p in members) / len(members) for name in shares if members}
-            has_visit = use_schema and self.drawer.slot(entity, "associated_visit") is not None
-            for participant in [] if borrowed else members:
+            has_visit = self.drawer.slot(entity, "associated_visit") is not None
+            for participant in members:
                 for visit_id in self.sited(participant, each, shares, attendance):
                     self.counter += 1
                     given = {**self.set_aside(values), **{name: None for name in values if SEP not in name}}
@@ -907,15 +903,12 @@ class StudyEmitter:
                     out.append({name: value for name, value in record.items() if value is not None})
             for record in out[start:]:
                 self.state(entity, key, record, values, by_id.get(record.get("associated_participant")))
-                if use_schema:
-                    self.drawer.shape(entity, record)
+                self.drawer.shape(entity, record)
                 for slot in self.followed if entity == "Visit" else ():
                     if record.get(slot) is not None:
                         self.followed[slot][record["id"]] = record[slot]
         self.floor_filled[entity] = sorted(missing)
         self.skipped.extend(sorted(unfit))
-        if borrowed:
-            self.skipped.append(f"{entity}: {len(missing)} concepts drawn with the shape of the most common one")
 
     def state(self, entity, key, record, values, owner, class_name=None):
         """Set on one record the slots a list fixes or describes for its concept."""

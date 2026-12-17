@@ -157,6 +157,10 @@ def test_concepts_the_study_can_carry_are_drawn_from_the_schema(profile_dir, sch
     assert len([r for r in records["Condition"] if r["condition_concept"] == "MONDO:0000001"]) == 3
     assert sorted(r["procedure_concept"] for r in records["Procedure"]) == ["OMOP:1"] * 3 + ["OMOP:2"] * 3
     assert validate(schema, records)["Procedure"]["failed"] == 0
+    # The described concept is drawn from its profile, not topped up, and a floor of zero adds nothing.
+    without, _, provenance = emit(profile_dir, schema, universe=universe, rare_floor=0)
+    assert without["Condition"] == [r for r in records["Condition"] if r["condition_concept"] == "MONDO:0005148"]
+    assert "Procedure" not in without and provenance["floor_filled"] == {}
 
 
 def test_fixed_values_from_the_list_are_set_on_floor_filled_records(profile_dir, schema):

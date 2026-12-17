@@ -217,7 +217,8 @@ carry from somewhere that is not the data: a `universe` file, built from the
 study's mapping specifications. Every concept in it that the profile does not
 describe is emitted for a few participants (`rare_floor`), with values drawn
 from the schema and any fixed values the file gives for that concept, such as
-its unit. A slot's `other` share is likewise spread over the values its
+its unit. That needs `schema`: without one nothing says what such a record
+holds, and the concept is named in the output and left out. A slot's `other` share is likewise spread over the values its
 enumeration permits.
 
 A concept that appears this way may be held by a few real participants or by

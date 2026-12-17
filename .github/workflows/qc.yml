@@ -54,16 +54,7 @@ jobs:
         run: uv sync --locked
 
       - name: Test
-        run: uv run pytest --cov --cov-report=term-missing --cov-report=xml
-
-      # Inactive until Codecov is enabled for the repository; it does not fail the build.
-      - name: Upload coverage to Codecov
-        if: matrix.python-version == '3.12'
-        uses: codecov/codecov-action@v7
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          files: coverage.xml
-          fail_ci_if_error: false
+        run: uv run pytest --cov --cov-report=term-missing
 
   build:
     name: Build
