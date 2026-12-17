@@ -160,15 +160,10 @@ entry follows takes that value, and any other is drawn at the participant's one
 standing, so nobody is younger at a later visit. What the participant's own
 record says is held to no later than their earliest visit.
 
-A record often has several slots it could state its value in, and holds one.
-`alternatives` in the configuration lists such slots. Where the file gives a
-concept one of them, the others are left out of its records and not drawn from
-the schema:
+A record of a listed concept holds what the file states for it and what the
+schema requires, and nothing else: the schema's other slots are not filled at
+random, so a measurement given a quantity does not also get a coded value.
 
-```yaml
-alternatives:
-  - [value_quantity, value_enum, value_boolean, value_string]
-```
 A participant gets an `identity`, and a required reference to a class whose
 record is given under `records`, such as the study, points at that record.
 What the list fixes is shaped to the schema at every depth: a list where a

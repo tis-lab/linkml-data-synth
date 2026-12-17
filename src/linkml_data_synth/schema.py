@@ -234,7 +234,7 @@ class SchemaDrawer:
             return self.rng.random() < 0.5
         return None
 
-    def value(self, class_name, slot, participant, visit_id, record_id, depth):
+    def value(self, class_name, slot, participant, visit_id, record_id, depth, fill=None):
         """Draw a slot's value, or None when the schema gives nothing to draw it from."""
         if slot.identifier:
             return record_id
@@ -251,36 +251,40 @@ class SchemaDrawer:
             # Only what a valid record needs is nested; optional detail would be noise.
             if not slot.required or depth >= 2:
                 return None
-            return self.record(slot.range, participant, visit_id, f"{record_id}/{slot.name}", depth + 1) or None
+            return (
+                self.record(slot.range, participant, visit_id, f"{record_id}/{slot.name}", depth + 1, fill=fill) or None
+            )
         return self.scalar(class_name, slot)
 
-    def draw_slot(self, class_name, slot, participant, visit_id, record_id, depth=0):
+    def draw_slot(self, class_name, slot, participant, visit_id, record_id, depth=0, fill=None):
         """Draw a slot as it would appear in a record: a list when multivalued, None when left out."""
         if f"{class_name}.{slot.name}" in self.excluded:
             return None
-        value = self.value(class_name, slot, participant, visit_id, record_id, depth)
+        value = self.value(class_name, slot, participant, visit_id, record_id, depth, fill)
         if value is None:
             if slot.required:
                 self.undrawn.add(f"{class_name}.{slot.name}")
             return None
         return [value] if slot.multivalued else value
 
-    def record(self, class_name, participant, visit_id, record_id, depth=0, given=None):
+    def record(self, class_name, participant, visit_id, record_id, depth=0, given=None, fill=None):
         """
         Draw one record of a class: every required slot, and optional ones at the configured rate.
 
-        Slots in `given` take the value supplied and are not drawn.
+        Slots in `given` take the value supplied and are not drawn. `fill` is
+        the rate for optional slots here, in place of the configured one.
         """
         record = {}
+        fill = self.fill if fill is None else fill
         for slot in self.view.class_induced_slots(class_name):
             if given and slot.name in given:
                 record[slot.name] = given[slot.name]
                 continue
             optional = not (slot.required or slot.identifier)
             configured = f"{class_name}.{slot.name}" in self.values
-            if optional and not configured and self.rng.random() >= self.fill:
+            if optional and not configured and self.rng.random() >= fill:
                 continue
-            value = self.draw_slot(class_name, slot, participant, visit_id, record_id, depth)
+            value = self.draw_slot(class_name, slot, participant, visit_id, record_id, depth, fill)
             if value is not None:
                 record[slot.name] = value
         return record

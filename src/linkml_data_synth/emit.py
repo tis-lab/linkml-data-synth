@@ -114,15 +114,12 @@ DEFAULTS = {
     # Share of participants given a record of a class drawn from the schema.
     "schema_fraction": 0.25,
     # How often an optional slot is filled in a record drawn from the schema.
+    # A record of a listed concept holds what the list states and what the
+    # schema requires, and no more.
     "schema_fill": 0.5,
     # What to draw for a slot the schema leaves open, as Class.slot: a list of
     # values to choose from, or {min, max} for a number.
     "schema_values": {},
-    # Slots of which a record holds one, as lists of slot names: the ways a
-    # measurement can state its value, say. Where the list of concepts gives
-    # a concept one of them, the others are left out of its records and not
-    # drawn from the schema.
-    "alternatives": [],
 }
 
 
@@ -895,13 +892,13 @@ class StudyEmitter:
             for participant in [] if borrowed else members:
                 for visit_id in self.sited(participant, each, shares, attendance):
                     self.counter += 1
-                    given = {**self.set_aside(values), **{name: None for name in values if SEP not in name}}
+                    given = {name: None for name in values if SEP not in name}
                     if group_by:
                         given[group_by] = held[key]
                     if visit_id and has_visit:
                         given["associated_visit"] = visit_id
                     record_id = new_id(self.slug, entity, self.counter)
-                    record = self.drawer.record(entity, participant, visit_id, record_id, given=given)
+                    record = self.drawer.record(entity, participant, visit_id, record_id, given=given, fill=0)
                     if entity == "Visit":
                         participant.visits.setdefault(key, record_id)
                     out.append({name: value for name, value in record.items() if value is not None})
@@ -953,17 +950,6 @@ class StudyEmitter:
                 value = self.drawer.fit(class_name, name, value)
             set_path(record, name, value)
 
-    def set_aside(self, values):
-        """Return the slots to leave out of a record because the list gives one of their alternatives."""
-        stated = {name.split(SEP)[0] for name in values}
-        return {
-            name: None
-            for group in self.config["alternatives"]
-            if stated & set(group)
-            for name in group
-            if name not in stated
-        }
-
     def fill_nested(self, entity, keys, participants):
         """
         Emit the concepts a list gives for the objects nested in a class, for a study with no profile.
@@ -1008,19 +994,19 @@ class StudyEmitter:
                     record_id = new_id(self.slug, parent, self.counter)
                     nested = []
                     for index, (key, _) in enumerate(together):
-                        given = {**self.set_aside(fixed[key]), group_by: self.drawer.concept(child, key)}
+                        given = {group_by: self.drawer.concept(child, key)}
                         given.update({name: None for name in fixed[key] if SEP not in name})
                         if visit_id and self.drawer.slot(child, "associated_visit") is not None:
                             given["associated_visit"] = visit_id
                         inner_id = new_id(record_id, slot_name, index)
-                        inner = self.drawer.record(child, participant, visit_id, inner_id, depth=1, given=given)
+                        inner = self.drawer.record(child, participant, visit_id, inner_id, depth=1, given=given, fill=0)
                         inner = {name: value for name, value in inner.items() if value is not None}
                         self.state(entity, key, inner, fixed[key], participant, child)
                         nested.append(inner)
                     given = {slot_name: nested}
                     if visit_id and has_visit:
                         given["associated_visit"] = visit_id
-                    record = self.drawer.record(parent, participant, visit_id, record_id, given=given)
+                    record = self.drawer.record(parent, participant, visit_id, record_id, given=given, fill=0)
                     out.append(self.drawer.shape(parent, record))
         self.floor_filled[entity] = sorted(str(key) for key in keys)
         self.skipped.extend(sorted(unfit))
@@ -1101,10 +1087,11 @@ class StudyEmitter:
             record_id = {"Participant": participant.id, "Person": participant.person_id}.get(
                 entity, new_id(self.slug, entity, self.counter)
             )
-            given = {**self.set_aside(values), **{name: None for name in values if SEP not in name}}
+            given = {name: None for name in values if SEP not in name}
             if self.drawer.slot(entity, "identity") and f"{entity}.identity" not in self.excluded_slots:
                 given["identity"] = self.reference(entity, "identity", participant, visit_id, record_id)
-            record = self.drawer.record(entity, participant, visit_id, record_id, given=given)
+            fill = 0 if values else None
+            record = self.drawer.record(entity, participant, visit_id, record_id, given=given, fill=fill)
             if entity == "Visit":
                 participant.visits.setdefault(record.get("name", "visit"), record_id)
             if values:
