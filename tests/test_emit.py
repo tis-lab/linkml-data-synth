@@ -297,6 +297,19 @@ def test_reference_to_a_record_that_is_not_emitted_is_still_filled():
     assert all(isinstance(c["associated_evidence"], list) and len(c["associated_evidence"]) == 1 for c in records)
 
 
+def test_each_record_holds_one_combination_in_the_share_the_profile_gives():
+    """With three combinations about as common as each other, none gains from how the counts round."""
+    profile = copy.deepcopy(PROFILE)
+    parent = profile["entities"]["MeasurementObservationSet"]["groups"]["_all"]
+    combinations = {"OMOP:4152194": 0.34, "OMOP:4154790": 0.33, "OMOP:4152194|OMOP:4154790": 0.33}
+    parent["slots"]["observations__groups"]["values"] = combinations
+    held = [
+        "|".join(o["observation_type"] for o in s["observations"]) for s in run(profile)["MeasurementObservationSet"]
+    ]
+    assert len(held) == 400 and set(held) == set(combinations)
+    assert all(0.28 < held.count(combination) / 400 < 0.39 for combination in combinations)
+
+
 def test_parent_can_hold_no_nested_objects():
     profile = copy.deepcopy(PROFILE)
     parent = profile["entities"]["MeasurementObservationSet"]["groups"]["_all"]["slots"]
