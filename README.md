@@ -150,6 +150,25 @@ Demography:
 Concepts listed for the objects nested in a class that name each other under
 `together` are emitted in one parent record, as often as the most common of
 them. A class with no concept slot is described by one entry, under any name.
+That includes the participant record itself: an entry under `Participant` sets
+slots on the record every participant already has, such as the age they
+enrolled at.
+
+In a study with no profile, the numbers listed for slots a `coordinate` entry
+names agree for one participant. A record at a visit that has the value the
+entry follows takes that value, and any other is drawn at the participant's one
+standing, so nobody is younger at a later visit. What the participant's own
+record says is held to no later than their earliest visit.
+
+A record often has several slots it could state its value in, and holds one.
+`alternatives` in the configuration lists such slots. Where the file gives a
+concept one of them, the others are left out of its records and not drawn from
+the schema:
+
+```yaml
+alternatives:
+  - [value_quantity, value_enum, value_boolean, value_string]
+```
 A participant gets an `identity`, and a required reference to a class whose
 record is given under `records`, such as the study, points at that record.
 What the list fixes is shaped to the schema at every depth: a list where a
@@ -246,7 +265,8 @@ profile gives it.
 
 An entry can name slots that hold a category too. A participant then makes the
 same draw for that slot every time, so they have one value wherever the values
-to choose from are the same: one sex in every record that states it.
+to choose from are the same: one sex in every record that states it. That
+holds whether a list of concepts gives the values with shares or as a plain list.
 
 ```yaml
 coordinate:
