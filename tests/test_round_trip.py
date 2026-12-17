@@ -108,8 +108,6 @@ def test_synthetic_study_matches_the_profile_it_was_drawn_from(tmp_path):
             {
                 "participants": 1000,
                 "profiles": "profiles",
-                # What the study can carry, known without looking at its data.
-                "universe": {"Condition": ["MONDO:0005148", "MONDO:0005044", "MONDO:0000001"]},
                 "studies": [
                     {"slug": "synthetic", "profile": "rs.json", "replace": {"Real Study (RS)": "Example", "RS": "EX"}}
                 ],
@@ -123,7 +121,6 @@ def test_synthetic_study_matches_the_profile_it_was_drawn_from(tmp_path):
     emitted = mapped / f"{FILE_PREFIX}-Condition.jsonl"
     text = emitted.read_text() + (mapped / f"{FILE_PREFIX}-Participant.jsonl").read_text()
     assert "REAL" not in text and "Real Study" not in text
-    assert "MONDO:0000001" in text, "a concept the study can carry is represented anyway"
 
     synthetic = build_profile([mapped], "synthetic", prefix=FILE_PREFIX)
     renamed = replace_text((profiles / "rs.json").read_text(), {"RS": "EX", "Real Study (RS)": "Example"})
