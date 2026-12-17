@@ -373,8 +373,8 @@ def test_study_with_no_profile_has_whole_participants_sets_and_classes_with_no_c
     assert all(report["failed"] == 0 for report in validate(tmp_path / "schema.yaml", records).values())
 
 
-def test_study_with_no_profile_describes_its_participants_and_keeps_one_way_to_state_a_value(tmp_path):
-    """The list can describe the participant record itself, and a record states its value one way."""
+def test_study_with_no_profile_describes_its_participants_and_holds_only_what_the_list_states(tmp_path):
+    """The list can describe the participant record itself, and a listed record holds nothing it does not state."""
     schema = WHOLE_STUDY.replace(
         "      member_of_study: {range: Study, required: true}\n",
         "      member_of_study: {range: Study, required: true}\n      age_at_index: {range: integer}\n"
@@ -384,6 +384,7 @@ def test_study_with_no_profile_describes_its_participants_and_keeps_one_way_to_s
     schema = schema.replace(
         "      count: {range: integer}\n", "      count: {range: integer}\n      flag: {range: boolean}\n"
     )
+    schema = schema.replace("      sex: {}\n", "      sex: {}\n      age_at_report: {range: integer}\n")
     (tmp_path / "schema.yaml").write_text(schema)
     universe = {
         "Participant": {
@@ -393,7 +394,15 @@ def test_study_with_no_profile_describes_its_participants_and_keeps_one_way_to_s
             }
         },
         "Visit": {"EXAM 1": {"participant_fraction": 1, "age_at_visit_start": {"mean": 50, "sd": 5}}},
-        "Demography": {"Demography": {"participant_fraction": 1, "records_per_participant": 3, "sex": ["F", "M"]}},
+        "Demography": {
+            "Demography": {
+                "participant_fraction": 1,
+                "records_per_participant": 3,
+                "visits": {"EXAM 1": 1},
+                "sex": ["F", "M"],
+                "age_at_report": {"mean": 70, "sd": 5},
+            }
+        },
         "ReadingSet.observations": {
             "PULSE": {"participant_fraction": 1, "count": {"mean": 3, "sd": 0}},
             "NOTE": {"participant_fraction": 1},
@@ -406,7 +415,6 @@ def test_study_with_no_profile_describes_its_participants_and_keeps_one_way_to_s
         "universe": universe,
         "records": {"Study": [{"id": "study:1"}]},
         "coordinate": [{"slots": ["*.age_at_*"], "follows": "age_at_visit_start"}, {"slots": ["Demography.sex"]}],
-        "alternatives": [["count", "flag", "low"]],
     }
     records, _, _ = emit_study({"slug": "ONE"}, config, load_view(tmp_path / "schema.yaml"))
 
@@ -425,11 +433,16 @@ def test_study_with_no_profile_describes_its_participants_and_keeps_one_way_to_s
         sexes.setdefault(record["associated_participant"], set()).add(record["sex"])
     assert all(len(held) == 1 for held in sexes.values())
     assert {sex for held in sexes.values() for sex in held} == {"F", "M"}
-    # A reading the list gives a count has no other kind of value; one it says nothing of is left to the schema.
+    # An age listed for a record at a visit is the age of that visit, whatever range the list gives it.
+    at = {r["id"]: r["age_at_visit_start"] for r in records["Visit"]}
+    assert all(r["age_at_report"] == at[r["associated_visit"]] for r in records["Demography"])
+    # A listed record holds what the list states and what the schema requires, however often the schema fills.
     readings = [o for r in records["ReadingSet"] for o in r["observations"]]
-    pulse = [o for o in readings if o["observation_type"] == "PULSE"]
-    assert pulse and all(o["count"] == 3 and "flag" not in o and "low" not in o for o in pulse)
-    assert all("flag" in o for o in readings if o["observation_type"] == "NOTE")
+    assert {frozenset(o) for o in readings} == {
+        frozenset({"observation_type", "count"}),
+        frozenset({"observation_type"}),
+    }
+    assert all(o["count"] == 3 for o in readings if o["observation_type"] == "PULSE")
     assert all(report["failed"] == 0 for report in validate(tmp_path / "schema.yaml", records).values())
 
 
