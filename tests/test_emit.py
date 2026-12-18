@@ -11,12 +11,13 @@ import json
 
 import duckdb
 import pytest
+import yaml
 
+from linkml_data_synth import cli
 from linkml_data_synth.compare import compare
 from linkml_data_synth.emit import (
     DEFAULTS,
     StudyEmitter,
-    mean_count,
     quantile_function,
     replace_text,
     write_study,  # noqa: I001
@@ -182,14 +183,14 @@ def test_nested_observations_keep_their_combination():
 
 
 def test_configuration_leaves_out_classes_slots_and_concepts():
-    records = emit(
-        entities=["Participant", "Visit", "Condition"],
-        exclude_slots=["Condition.condition_provenance"],
-        exclude_concepts=["MONDO:0000001"],
-    )
+    records = emit(entities=["Participant", "Visit", "Condition"], exclude_slots=["Condition.condition_provenance"])
     assert "MeasurementObservationSet" not in records
-    assert all("condition_provenance" not in c for c in records["Condition"])
-    assert {c["condition_concept"] for c in records["Condition"]} == {"MONDO:0005148"}
+    assert records["Condition"] and all("condition_provenance" not in c for c in records["Condition"])
+
+    records = emit(exclude_concepts=["MONDO:0005148", "OMOP:4154790"])
+    assert not records.get("Condition")
+    held = {tuple(o["observation_type"] for o in s["observations"]) for s in records["MeasurementObservationSet"]}
+    assert held == {("OMOP:4152194",)}
 
 
 def test_identifiers_are_synthetic_and_names_are_replaced():
@@ -208,9 +209,23 @@ def test_quantile_function_passes_through_released_quantiles():
     assert value_at(0.0) >= 0
 
 
-def test_mean_count_reads_either_kind_of_profile():
-    assert mean_count({"kind": "categorical", "values": {"1": 0.5, "3": 0.5}}) == 2
-    assert mean_count({"kind": "numeric", "mean": 4.5}) == 4.5
+@pytest.mark.parametrize("placed", [True, False])
+def test_number_of_records_follows_a_count_the_profile_gives_as_a_number(placed):
+    """A count with many values is profiled as a number; records at a visit and at none both follow it."""
+    profile = copy.deepcopy(PROFILE)
+    condition = profile["entities"]["Condition"]["groups"]["MONDO:0005148"]
+    condition["records_per_participant"] = {
+        "fill": 1.0,
+        "kind": "numeric",
+        "integer": True,
+        "mean": 6.0,
+        "sd": 2.0,
+        "quantiles": {"p25": 5.0, "p50": 6.0, "p75": 7.0},
+    }
+    if not placed:
+        del condition["slots"]["associated_visit__name"]
+    records = run(profile)["Condition"]
+    assert 5.4 < len(records) / len({c["associated_participant"] for c in records}) < 6.6
 
 
 def test_records_follow_visit_attendance():
@@ -297,6 +312,54 @@ def test_reference_to_a_record_that_is_not_emitted_is_still_filled():
     assert all(isinstance(c["associated_evidence"], list) and len(c["associated_evidence"]) == 1 for c in records)
 
 
+def test_records_lean_to_visits_with_an_age_as_far_as_the_profile_says():
+    """Half the visits have an age, yet four in five of a concept's records sit at one that does."""
+
+    def share_at_aged_visits(**age_of_visit):
+        profile = copy.deepcopy(PROFILE)
+        profile["entities"]["Visit"]["groups"]["EXAM 1"]["slots"]["age_at_visit_start"] = {**AGE, "fill": 0.5}
+        condition = profile["entities"]["Condition"]["groups"]["MONDO:0005148"]
+        condition["participant_fraction"] = 1.0
+        condition["records_per_participant"] = {"fill": 1.0, "kind": "categorical", "values": {"5": 1.0}, "other": 0.0}
+        condition["slots"].update(age_of_visit)
+        records = run(profile)
+        aged = {v["id"] for v in records["Visit"] if "age_at_visit_start" in v}
+        assert 0.4 < len(aged) / 400 < 0.6
+        at_aged = sum(c["associated_visit"] in aged for c in records["Condition"]) / len(records["Condition"])
+        return at_aged, len(aged) / 400
+
+    at_aged, aged = share_at_aged_visits()
+    assert at_aged == aged
+    at_aged, aged = share_at_aged_visits(associated_visit__age_at_visit_start={**AGE, "fill": 0.8})
+    assert 0.77 < at_aged < 0.83
+
+
+def test_person_and_study_records_are_what_other_records_point_at():
+    """Each participant has one person, whose id the participant refers to; the study has one record."""
+    profile = copy.deepcopy(PROFILE)
+    profile["entities"]["Person"] = entity(None, {"_all": group(1.0, {"id": REFERENCE})})
+    profile["entities"]["ResearchStudy"] = entity(None, {"_all": group(1.0, {"id": REFERENCE})})
+    records = run(profile)
+    assert len(records["Person"]) == 400 and len(records["ResearchStudy"]) == 1
+    assert [p["associated_person"] for p in records["Participant"]] == [p["id"] for p in records["Person"]]
+
+
+def test_parent_whose_nested_objects_the_profile_hides_holds_none():
+    """Nested objects too rare to profile leave an entity with no groups, and the slot is left out."""
+    profile = copy.deepcopy(PROFILE)
+    profile["entities"]["MeasurementObservationSet.observations"]["groups"] = {}
+    sets = run(profile)["MeasurementObservationSet"]
+    assert len(sets) == 400 and all("observations" not in s for s in sets)
+
+
+def test_nested_objects_are_numbered_in_the_order_they_are_held():
+    profile = copy.deepcopy(PROFILE)
+    for nested in profile["entities"]["MeasurementObservationSet.observations"]["groups"].values():
+        nested["slots"] = {**nested["slots"], "order": {"fill": 1.0, "kind": "numeric", "mean": 1.5, "sd": 0.5}}
+    sets = run(profile)["MeasurementObservationSet"]
+    assert all([o["order"] for o in s["observations"]] == [1, 2] for s in sets)
+
+
 def test_each_record_holds_one_combination_in_the_share_the_profile_gives():
     """With three combinations about as common as each other, none gains from how the counts round."""
     profile = copy.deepcopy(PROFILE)
@@ -308,6 +371,18 @@ def test_each_record_holds_one_combination_in_the_share_the_profile_gives():
     ]
     assert len(held) == 400 and set(held) == set(combinations)
     assert all(0.28 < held.count(combination) / 400 < 0.39 for combination in combinations)
+
+
+def test_record_at_a_visit_no_combination_is_recorded_at_still_holds_one():
+    profile = copy.deepcopy(PROFILE)
+    entities = profile["entities"]
+    entities["Visit"]["groups"]["EXAM 2"] = copy.deepcopy(entities["Visit"]["groups"]["EXAM 1"])
+    at_exam_2 = {"fill": 1.0, "kind": "categorical", "values": {"EXAM 2": 1.0}, "other": 0.0}
+    entities["MeasurementObservationSet"]["groups"]["_all"]["slots"]["associated_visit__name"] = at_exam_2
+    for nested in entities["MeasurementObservationSet.observations"]["groups"].values():
+        nested["slots"] = {**nested["slots"], "associated_visit__name": AT_EXAM_1}
+    sets = run(profile)["MeasurementObservationSet"]
+    assert len(sets) == 400 and all(len(s["observations"]) == 2 for s in sets)
 
 
 def test_parent_can_hold_no_nested_objects():
@@ -422,6 +497,13 @@ def test_skewed_measure_keeps_its_mean():
     drawn = [value_at((i + 0.5) / 20000) for i in range(20000)]
     assert abs(sum(drawn) / len(drawn) - 12970) < 1000
 
+    # Skewed the other way: the long tail is the lower one.
+    low = {"kind": "numeric", "mean": -3.0, "sd": 20.0, "quantiles": {"p25": -4.0, "p50": 0.0, "p75": 2.0}}
+    value_at = quantile_function(low)
+    drawn = [value_at((i + 0.5) / 20000) for i in range(20000)]
+    assert abs(sum(drawn) / len(drawn) + 3) < 0.1
+    assert value_at(0.5) == 0
+
 
 def test_flat_measure_near_zero_keeps_its_mean():
     flat = {
@@ -461,6 +543,97 @@ def test_compare_allows_for_chance_and_for_what_the_schema_fills_in():
     # 22 participants expected: a draw could easily leave fewer than 21.
     del small["entities"]["Condition"]["groups"]["MONDO:0005148"]
     assert compare(reference, small) == (0, [], 1)
+
+
+def slot_profiles():
+    """One group's slots, for comparing against altered copies."""
+    return {
+        "status": {"fill": 1.0, "kind": "categorical", "values": {"PRESENT": 0.5, "ABSENT": 0.5}, "other": 0.0},
+        "age": {"fill": 1.0, "kind": "numeric", "mean": 50.0, "sd": 10.0},
+        "note": {"fill": 1.0, "kind": "categorical", "values": {"a": 1.0}, "other": 0.0},
+        "seldom": {"fill": 0.05, "kind": "categorical", "values": {"a": 1.0}, "other": 0.0},
+        "site": {"fill": 1.0, "kind": "numeric", "mean": 3.0, "sd": 1.0},
+        "source": {"fill": 1.0},
+    }
+
+
+def altered(slots):
+    """A synthetic copy that differs from the reference in each way `compare` names."""
+    slots = copy.deepcopy(slots)
+    slots["status"]["fill"] = 0
+    slots["age"]["mean"] = 90.0
+    del slots["note"], slots["seldom"]
+    slots["site"] = {"fill": 1.0, "kind": "categorical", "values": {"north": 1.0}, "other": 0.0}
+    slots["source"] = {"fill": 1.0, "kind": "reference"}
+    return slots
+
+
+def as_profile(slots, **entities):
+    return {"entities": {"Condition": {"groups": {"X": {"participant_fraction": 1.0, "slots": slots}}}, **entities}}
+
+
+def test_compare_names_each_kind_of_difference():
+    """An empty slot, a missing one, a shifted mean and a changed kind are each reported once, in those words."""
+    reference = as_profile(slot_profiles(), Procedure={"groups": {"Y": {"slots": {}}}})
+    synthetic = as_profile(altered(slot_profiles()))
+    # A slot seldom filled may be missing by chance; a class the synthetic study leaves out is its choice.
+    assert compare(reference, synthetic) == (
+        1,
+        [
+            "Condition [X] status: fill 1.0 vs 0",
+            "Condition [X] age: mean 50.0 vs 90.0 (sd 10.0)",
+            "Condition [X] note: missing (fill 1.0)",
+            "Condition [X] site: numeric vs categorical",
+        ],
+        0,
+    )
+    assert compare(reference, synthetic, entities=["Procedure"]) == (0, [], 0)
+
+
+def test_compare_command_renames_the_reference_and_prints_what_differs(tmp_path, capsys):
+    reference = as_profile(slot_profiles())
+    reference["entities"]["Condition"]["groups"]["rare"] = {"participant_fraction": 0.01, "slots": {}}
+    reference["entities"]["Condition"]["groups"]["Real Study (RS)"] = {"participant_fraction": 1.0, "slots": {}}
+    synthetic = as_profile(altered(slot_profiles()))
+    synthetic.update(n_participants=300, disclosure={"min_cell": 21})
+    synthetic["entities"]["Condition"]["groups"]["X"].update(n_participants=300, n_records=300)
+    synthetic["entities"]["Condition"]["groups"]["Example"] = {"participant_fraction": 1.0, "slots": {}}
+    (tmp_path / "reference.json").write_text(json.dumps(reference))
+    (tmp_path / "synthetic.json").write_text(json.dumps(synthetic))
+    study = {"slug": "one", "replace": {"Real Study (RS)": "Example", "RS": "EX"}}
+    (tmp_path / "corpus.yaml").write_text(yaml.safe_dump({"studies": [study]}))
+    files = [str(tmp_path / "reference.json"), str(tmp_path / "synthetic.json")]
+
+    assert (
+        cli.main(["compare", *files, "--config", str(tmp_path / "corpus.yaml"), "--study", "one", "--show", "1"]) == 1
+    )
+    assert capsys.readouterr().out.splitlines() == [
+        "2 groups checked, 4 differences",
+        "1 groups too small to check in a synthetic study of this size",
+        "  Condition [X] status: fill 1.0 vs 0",
+        "  ... and 3 more",
+    ]
+    # Without the renaming the reference still names the real study, and that group is missing.
+    assert cli.main(["compare", *files]) == 1
+    assert "Condition [Real Study (RS)]: group missing" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        cli.main(["compare", *files, "--study", "one"])
+
+
+def test_command_line_names_its_commands(capsys):
+    assert cli.main(["--version"]) == 0
+    assert capsys.readouterr().out.startswith("linkml-data-synth ")
+    assert cli.main([]) == 0
+    listed = capsys.readouterr().out
+    assert all(f"  {command} " in listed for command in ("profile", "emit", "compare", "validate"))
+    assert cli.main(["nope"]) == 2
+    assert "unknown command: nope" in capsys.readouterr().err
+
+
+def test_parquet_without_its_extra_says_what_to_install(tmp_path, monkeypatch):
+    monkeypatch.setitem(__import__("sys").modules, "duckdb", None)
+    with pytest.raises(SystemExit, match="parquet extra"):
+        write_study(tmp_path, "study_one", {"Condition": [{"id": "c1"}]}, formats=["parquet"])
 
 
 def test_study_is_written_as_dm_bip_writes_mapped_output(tmp_path):
